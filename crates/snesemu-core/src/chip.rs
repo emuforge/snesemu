@@ -9,9 +9,11 @@ use forge_state::{StateIo, Stateful};
 use snes_cx4::{Cx4, Rate};
 use snes_dsp1::{Dsp1, Wiring};
 use snes_gsu::{Gsu, Model, Place, mirror, vector};
+use snes_obc1::Obc1;
 use snes_sa1::Sa1;
 use snes_sdd1::Sdd1;
 use snes_spc7110::Spc7110;
+use snes_srtc::Srtc;
 
 use crate::cartridge::{ChipKind, Map, Video};
 
@@ -32,6 +34,8 @@ pub(crate) enum Chip {
     Dsp1(Box<Dsp1>, Wiring),
     Sdd1(Box<Sdd1>),
     Spc7110(Box<Spc7110>),
+    Obc1(Obc1),
+    Srtc(Box<Srtc>),
 }
 
 impl Stateful for Chip {
@@ -44,6 +48,8 @@ impl Stateful for Chip {
             Self::Dsp1(dsp, _) => dsp.state(io),
             Self::Sdd1(chip) => chip.state(io),
             Self::Spc7110(chip) => chip.state(io),
+            Self::Obc1(chip) => chip.state(io),
+            Self::Srtc(chip) => chip.state(io),
         }
     }
 }
@@ -54,6 +60,7 @@ impl Chip {
     pub(crate) fn clock_battery(&mut self, clock: u64) -> Option<Vec<u8>> {
         match self {
             Self::Spc7110(chip) => chip.battery(clock).map(|kept| kept.to_vec()),
+            Self::Srtc(chip) => Some(chip.battery(clock).to_vec()),
             _ => None,
         }
     }
@@ -62,6 +69,7 @@ impl Chip {
     pub(crate) fn load_clock(&mut self, kept: &[u8], time: u64, clock: u64) -> bool {
         match self {
             Self::Spc7110(chip) => chip.load_battery(kept, time, clock),
+            Self::Srtc(chip) => chip.load_battery(kept, time, clock),
             _ => false,
         }
     }
@@ -72,6 +80,7 @@ impl Chip {
             Self::Spc7110(chip) => {
                 chip.rtc().is_some() && matches!(address as u16, 0x4840..=0x4842)
             }
+            Self::Srtc(_) => address & 0xFFFF == 0x2801,
             _ => false,
         }
     }
@@ -88,12 +97,14 @@ impl Chip {
             Self::Sdd1(_) => vec![*b"SDD1"],
             Self::Spc7110(chip) if chip.rtc().is_some() => vec![*b"7110", *b"4513"],
             Self::Spc7110(_) => vec![*b"7110"],
+            Self::Obc1(_) => vec![*b"OBC1"],
+            Self::Srtc(_) => vec![*b"SRTC"],
         }
     }
 
     /// Whether all of the cartridge is behind it. Otherwise, the rest is as without a chip.
     pub(crate) const fn has_cartridge(&self) -> bool {
-        !matches!(self, Self::Dsp1(..))
+        !matches!(self, Self::Dsp1(..) | Self::Obc1(_) | Self::Srtc(_))
     }
 
     /// Whether a chip that was loaded can be like this, after it ran up to a time. Others could have
@@ -105,8 +116,9 @@ impl Chip {
             Self::Sa1(sa1) => sa1.time() == clock,
             Self::Dsp1(dsp, _) => dsp.fits(clock),
             // It has no time.
-            Self::Sdd1(_) => true,
+            Self::Sdd1(_) | Self::Obc1(_) => true,
             Self::Spc7110(chip) => chip.fits(clock),
+            Self::Srtc(chip) => chip.clock() == clock,
         }
     }
 
@@ -129,7 +141,7 @@ impl Chip {
                 // The header does not say which board it is, so this is a guess from its map and size.
                 let wiring = match map {
                     Map::LoRom if rom_size > DSP_1_LOROM => Wiring::LargeLoRom,
-                    Map::LoRom => Wiring::LoRom30,
+                    Map::LoRom | Map::SlotLoRom => Wiring::LoRom30,
                     Map::HiRom | Map::ExHiRom => Wiring::HiRom00To1F,
                 };
                 Self::Dsp1(Box::new(Dsp1::new()), wiring)
@@ -143,6 +155,14 @@ impl Chip {
                 };
                 Self::Spc7110(Box::new(Spc7110::with_rtc(time, rate)))
             }
+            ChipKind::Obc1 => Self::Obc1(Obc1::new()),
+            ChipKind::Srtc => Self::Srtc(Box::new(Srtc::new(
+                time,
+                match video {
+                    Video::Ntsc => snes_srtc::Rate::NTSC,
+                    Video::Pal => snes_srtc::Rate::PAL,
+                },
+            ))),
         }
     }
 
@@ -168,6 +188,8 @@ impl Chip {
                 _ => false,
             },
             Self::Dsp1(_, wiring) => wiring.port(address).is_some(),
+            Self::Obc1(_) => bank & 0x40 == 0 && (0x6000..0x8000).contains(&low),
+            Self::Srtc(_) => false,
             Self::Sdd1(chip) => {
                 matches!(chip.place(address), snes_sdd1::Place::Rom(_) | snes_sdd1::Place::Ram(_))
             }
@@ -198,7 +220,9 @@ impl Chip {
             | Self::SuperFx(..)
             | Self::Dsp1(..)
             | Self::Sdd1(_)
-            | Self::Spc7110(_) => None,
+            | Self::Spc7110(_)
+            | Self::Obc1(_)
+            | Self::Srtc(_) => None,
             Self::Sa1(sa1) => sa1.vector(address, clock, rom, ram),
         }
     }
@@ -207,7 +231,8 @@ impl Chip {
     /// $4380 on).
     pub(crate) fn has_register(&self, address: u16) -> bool {
         match self {
-            Self::Cx4(_) | Self::Dsp1(..) => false,
+            Self::Cx4(_) | Self::Dsp1(..) | Self::Obc1(_) => false,
+            Self::Srtc(_) => matches!(address, 0x2800 | 0x2801),
             Self::Sdd1(chip) => chip.place(address.into()) == snes_sdd1::Place::Registers,
             Self::Spc7110(chip) => chip.place(address.into()) == snes_spc7110::Place::Registers,
             // Its registers and its own RAM.
@@ -228,7 +253,9 @@ impl Chip {
             },
             Self::Sa1(_) => Self::is_sa1_rom(address),
             // They have no interrupt.
-            Self::Dsp1(..) | Self::Sdd1(_) | Self::Spc7110(_) => true,
+            Self::Dsp1(..) | Self::Sdd1(_) | Self::Spc7110(_) | Self::Obc1(_) | Self::Srtc(_) => {
+                true
+            }
         }
     }
 
@@ -272,6 +299,8 @@ impl Chip {
             Self::Dsp1(dsp, wiring) => wiring.port(address).map(|port| dsp.read(port, clock)),
             Self::Sdd1(chip) => chip.read(address, rom, ram),
             Self::Spc7110(chip) => chip.read(address, clock, rom, ram),
+            Self::Obc1(chip) => Some(chip.read(address as usize & 0x1FFF, ram)),
+            Self::Srtc(chip) => (address & 0xFFFF == 0x2800).then(|| chip.read(clock)),
         }
     }
 
@@ -321,6 +350,12 @@ impl Chip {
             }
             Self::Sdd1(chip) => chip.write(address, value, ram),
             Self::Spc7110(chip) => chip.write(address, value, clock, rom, ram),
+            Self::Obc1(chip) => chip.write(address as usize & 0x1FFF, value, ram),
+            Self::Srtc(chip) => {
+                if address & 0xFFFF == 0x2801 {
+                    chip.write(value, clock);
+                }
+            }
         }
     }
 
@@ -331,8 +366,9 @@ impl Chip {
             Self::SuperFx(gsu, _) => gsu.run_to(clock, rom, ram),
             Self::Sa1(sa1) => sa1.run_to(clock, rom, ram),
             Self::Dsp1(dsp, _) => dsp.run_to(clock),
-            Self::Sdd1(_) => {}
+            Self::Sdd1(_) | Self::Obc1(_) => {}
             Self::Spc7110(chip) => chip.run_to(clock),
+            Self::Srtc(chip) => chip.run_to(clock),
         }
     }
 
@@ -345,6 +381,8 @@ impl Chip {
             Self::Dsp1(dsp, _) => dsp.reset(clock),
             Self::Sdd1(chip) => chip.reset(),
             Self::Spc7110(chip) => chip.reset(clock),
+            Self::Obc1(chip) => chip.reset(),
+            Self::Srtc(chip) => chip.reset(clock),
         }
     }
 
@@ -354,7 +392,9 @@ impl Chip {
             Self::Cx4(chip) => chip.irq(),
             Self::SuperFx(gsu, _) => gsu.irq(),
             Self::Sa1(sa1) => sa1.irq(),
-            Self::Dsp1(..) | Self::Sdd1(_) | Self::Spc7110(_) => false,
+            Self::Dsp1(..) | Self::Sdd1(_) | Self::Spc7110(_) | Self::Obc1(_) | Self::Srtc(_) => {
+                false
+            }
         }
     }
 
@@ -364,14 +404,17 @@ impl Chip {
             Self::Cx4(chip) => chip.next_event(),
             Self::SuperFx(gsu, _) => gsu.next_event(),
             Self::Sa1(sa1) => sa1.next_event(),
-            Self::Dsp1(..) | Self::Sdd1(_) | Self::Spc7110(_) => None,
+            Self::Dsp1(..) | Self::Sdd1(_) | Self::Spc7110(_) | Self::Obc1(_) | Self::Srtc(_) => {
+                None
+            }
         }
     }
 
     /// What a game used that is not known, if anything, for tests and tools.
     pub(crate) fn unknown(&self) -> Option<String> {
         match self {
-            Self::SuperFx(..) | Self::Sa1(_) | Self::Sdd1(_) => None,
+            Self::SuperFx(..) | Self::Sa1(_) | Self::Sdd1(_) | Self::Obc1(_) => None,
+            Self::Srtc(chip) => chip.unknown().map(|command| format!("command {command:X}")),
             Self::Dsp1(dsp, _) => {
                 // What comes after the first one can be wrong.
                 let first = dsp.log().first_missing;

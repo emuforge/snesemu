@@ -2008,6 +2008,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-obc1"
+version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
+
+[[package]]
 name = "snes-ppu"
 version = "0.1.0"
 dependencies = [
@@ -2046,6 +2053,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-srtc"
+version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
+
+[[package]]
 name = "snesemu"
 version = "0.1.0"
 dependencies = [
@@ -2063,11 +2077,13 @@ dependencies = [
  "snes-dsp",
  "snes-dsp1",
  "snes-gsu",
+ "snes-obc1",
  "snes-ppu",
  "snes-sa1",
  "snes-sdd1",
  "snes-spc700",
  "snes-spc7110",
+ "snes-srtc",
 ]
 
 [[package]]

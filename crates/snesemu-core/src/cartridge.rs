@@ -67,6 +67,10 @@ pub enum ChipKind {
     /// A DSP-1, a processor for mathematics. **It can be a DSP-4,** as the header does not say
     /// which one it is.
     Dsp,
+    /// The OBC1, which helps with sprites.
+    Obc1,
+    /// The S-RTC, a clock.
+    Srtc,
     /// The S-DD1, which decompresses data in a DMA.
     Sdd1,
     /// The SPC7110, which decompresses data.
@@ -85,16 +89,20 @@ pub enum Map {
     HiRom,
     /// As HiROM, with more than 4 MB.
     ExHiRom,
+    /// LoROM with 3 MB and a slot for a data pack, which takes the place of a part of the ROM.
+    /// The slot is empty here.
+    SlotLoRom,
 }
-state_enum!(Map { LoRom, HiRom, ExHiRom });
+state_enum!(Map { LoRom, HiRom, ExHiRom, SlotLoRom });
 
 impl Map {
+    /// The ones that a header can be for. What has a slot is found after that.
     const ALL: [Self; 3] = [Self::LoRom, Self::HiRom, Self::ExHiRom];
 
     /// Where the header is in the file.
     const fn header(self) -> usize {
         match self {
-            Self::LoRom => 0x7FC0,
+            Self::LoRom | Self::SlotLoRom => 0x7FC0,
             Self::HiRom => 0xFFC0,
             Self::ExHiRom => 0x40_FFC0,
         }
@@ -103,7 +111,7 @@ impl Map {
     /// The low digits of the map mode that a header there can have.
     const fn modes(self) -> &'static [u8] {
         match self {
-            Self::LoRom => &[0x0, 0x2, 0x3],
+            Self::LoRom | Self::SlotLoRom => &[0x0, 0x2, 0x3],
             Self::HiRom => &[0x1, 0xA],
             Self::ExHiRom => &[0x5],
         }
@@ -119,6 +127,12 @@ impl Map {
         }
         Some(match self {
             Self::LoRom => (bank & 0x7F) << 15 | low & 0x7FFF,
+            // fullsnes, "LoROM/SpecialLoROM Mapping Notes".
+            Self::SlotLoRom => match bank {
+                0x00..=0x3F | 0xA0..=0xBF => (bank & 0x3F) << 15 | low & 0x7FFF,
+                0x80..=0x9F => (bank - 0x40) << 15 | low & 0x7FFF,
+                _ => return None,
+            },
             Self::HiRom => (bank & 0x3F) << 16 | low,
             // The ROM's highest address line is the opposite of the console's.
             Self::ExHiRom => (!bank & 0x80) << 15 | (bank & 0x3F) << 16 | low,
@@ -130,8 +144,10 @@ impl Map {
         let (bank, low) = ((address >> 16) as usize, (address & 0xFFFF) as usize);
         let small = (0x6000..0x8000).contains(&low);
         match self {
-            Self::LoRom => (bank & 0x7F >= 0x70 && !matches!(bank, 0x7E | 0x7F) && low < 0x8000)
-                .then_some((bank & 0x0F) << 15 | low),
+            Self::LoRom | Self::SlotLoRom => {
+                (bank & 0x7F >= 0x70 && !matches!(bank, 0x7E | 0x7F) && low < 0x8000)
+                    .then_some((bank & 0x0F) << 15 | low)
+            }
             Self::HiRom => (small && (0x20..0x40).contains(&(bank & 0x7F)))
                 .then_some((bank & 0x1F) << 13 | low & 0x1FFF),
             Self::ExHiRom => (small && (0x80..0xC0).contains(&bank))
@@ -193,8 +209,15 @@ impl Cartridge {
             .filter(|&(score, _)| score > 0)
             .ok_or(Error::NoHeader)?;
         let header = &rom[map.header()..][..0x40];
+        let map = if map == Map::LoRom && rom.len() == 0x30_0000 && has_slot(rom) {
+            Map::SlotLoRom
+        } else {
+            map
+        };
         let chip = match chip(rom, map) {
             None => None,
+            Some("OBC1") => Some(ChipKind::Obc1),
+            Some("S-RTC") => Some(ChipKind::Srtc),
             Some("Cx4") => Some(ChipKind::Cx4),
             Some("Super FX") => Some(ChipKind::SuperFx),
             Some("SA-1") => Some(ChipKind::Sa1),
@@ -236,7 +259,10 @@ impl Cartridge {
     fn map_pages(&mut self) {
         for (page, what) in self.pages.iter_mut().enumerate() {
             let address = (page << PAGE_BITS) as u32;
-            let ram = self.map.ram(address).filter(|_| !self.ram.is_empty());
+            // An OBC1 has the RAM in another place, and gives it itself. fullsnes has the ROM
+            // here, with a question mark.
+            let has_ram = !self.ram.is_empty() && self.chip != Some(ChipKind::Obc1);
+            let ram = self.map.ram(address).filter(|_| has_ram);
             *what = if let Some(at) = ram {
                 Page::Ram((at % self.ram.len()) as u32)
             } else if let Some(at) = self.map.rom(address) {
@@ -445,6 +471,12 @@ fn score(rom: &[u8], map: Map) -> Option<i32> {
     Some(score - 4)
 }
 
+/// Whether a LoROM cartridge has a slot for a data pack (fullsnes, "Cartridge Header of cartridges with
+/// Data Pack Slot"): its game code has four letters, and Z is the first one.
+fn has_slot(rom: &[u8]) -> bool {
+    rom[0x7FDA] == 0x33 && rom[0x7FB2] == b'Z' && rom[0x7FB5] != b' '
+}
+
 /// The chip in a cartridge, if there is one. **Only the kind of cartridge says so.** The map mode has
 /// values for some chips too, but a few games without a chip have those, with other odd bits.
 fn chip(rom: &[u8], map: Map) -> Option<&'static str> {
@@ -521,6 +553,7 @@ pub(crate) mod tests {
             Map::LoRom => &[32 * KB, 256 * KB, MB, MB + MB / 2, 2 * MB, 3 * MB, 4 * MB],
             Map::HiRom => &[64 * KB, 512 * KB, MB + MB / 4, 3 * MB, 4 * MB],
             Map::ExHiRom => &[5 * MB, 6 * MB],
+            Map::SlotLoRom => &[3 * MB],
         }
     }
 
@@ -566,8 +599,7 @@ pub(crate) mod tests {
     fn a_chip_that_is_not_there_is_named() {
         for (kind, sub, ram, name) in [
             (0x05, 0, 3, "DSP-2 or DSP-3"),
-            (0x25, 0, 3, "OBC1"),
-            (0x55, 0, 3, "S-RTC"),
+            (0xF5, 0x01, 3, "ST010 or ST011"),
             (0xF5, 0x02, 3, "ST018"),
         ] {
             let mut rom = rom(MB, Map::LoRom, kind, ram);
@@ -596,6 +628,8 @@ pub(crate) mod tests {
             (Map::LoRom, 0x35, 0xFF, ChipKind::Sa1),
             (Map::LoRom, 0x03, 0xFF, ChipKind::Dsp),
             (Map::HiRom, 0x05, 0xFF, ChipKind::Dsp),
+            (Map::LoRom, 0x25, 0xFF, ChipKind::Obc1),
+            (Map::HiRom, 0x55, 0xFF, ChipKind::Srtc),
             (Map::LoRom, 0x43, 0xFF, ChipKind::Sdd1),
             (Map::HiRom, 0xF5, 0x00, ChipKind::Spc7110 { clock: false }),
             (Map::HiRom, 0xF9, 0x00, ChipKind::Spc7110 { clock: true }),
@@ -603,6 +637,63 @@ pub(crate) mod tests {
             let mut rom = rom(MB, map, kind, 0);
             rom[map.header() - 1] = sub;
             assert_eq!(Cartridge::load(&rom).map(|c| c.chip()), Ok(Some(chip)));
+        }
+    }
+
+    /// Each 32 KB has its number, and the sum is right.
+    fn large(slot: bool) -> Cartridge {
+        let mut rom = rom(3 * MB, Map::LoRom, 2, 5);
+        if slot {
+            rom[0x7FB2..0x7FB6].copy_from_slice(b"ZABJ");
+            rom[0x7FDA] = 0x33;
+        }
+        for (number, bank) in rom.chunks_mut(0x8000).enumerate() {
+            bank[0x123] = number as u8;
+        }
+        Cartridge::load(&rom).expect("a game")
+    }
+
+    #[test]
+    fn a_large_lorom_cartridge_with_a_slot_for_data_has_its_rom_in_another_order() {
+        // fullsnes, "LoROM/SpecialLoROM Mapping Notes". Without the slot, it is as any other.
+        for slot in [true, false] {
+            let cartridge = large(slot);
+            assert_eq!(cartridge.map() == Map::SlotLoRom, slot);
+            for bank in 0..0x100 {
+                let number = match bank {
+                    0x7E | 0x7F => None,
+                    _ if !slot => Some(match bank & 0x7F {
+                        // The third megabyte also takes the place of the fourth.
+                        bank @ 0x60.. => bank - 0x20,
+                        bank => bank,
+                    }),
+                    0x00..=0x3F | 0xA0..=0xBF => Some(bank & 0x3F),
+                    0x80..=0x9F => Some(bank - 0x40),
+                    _ => None,
+                };
+                let found = cartridge.read(bank << 16 | 0x8123).map(u32::from);
+                assert_eq!(found, number, "{slot} {bank:02X}");
+            }
+            assert_eq!(cartridge.read(0xC0_0123).is_none(), slot);
+            // The save memory is in the same banks.
+            assert_eq!(cartridge.read(0x70_0000), Some(0xFF));
+        }
+    }
+
+    #[test]
+    fn only_three_megabytes_of_lorom_with_a_slot_are_in_that_order() {
+        for (size, map, code, maker) in [
+            (2 * MB, Map::LoRom, b"ZABJ", 0x33),
+            (3 * MB, Map::LoRom, b"ZA  ", 0x33),
+            (3 * MB, Map::LoRom, b"AZBJ", 0x33),
+            (3 * MB, Map::LoRom, b"ZABJ", 0x01),
+            (3 * MB, Map::HiRom, b"ZABJ", 0x33),
+        ] {
+            let mut rom = rom(size, map, 2, 5);
+            let header = map.header();
+            rom[header - 0xE..header - 0xA].copy_from_slice(code);
+            rom[header + 0x1A] = maker;
+            assert_eq!(Cartridge::load(&rom).map(|c| c.map()), Ok(map), "{code:?}");
         }
     }
 

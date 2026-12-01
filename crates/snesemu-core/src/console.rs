@@ -226,6 +226,8 @@ impl Console {
                 Some(ChipKind::Sdd1) => 5,
                 Some(ChipKind::Spc7110 { clock: false }) => 6,
                 Some(ChipKind::Spc7110 { clock: true }) => 7,
+                Some(ChipKind::Obc1) => 8,
+                Some(ChipKind::Srtc) => 9,
             };
             let sizes = [cartridge.rom_size(), cartridge.ram_size()];
             let mut there = (cartridge.map(), sizes, chip);

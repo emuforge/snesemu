@@ -44,9 +44,11 @@ enum Kind {
     Sdd1,
     /// With a clock.
     Spc7110,
+    Obc1,
+    Srtc,
 }
 
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 10] = [
     Kind::Plain(Map::LoRom),
     Kind::Plain(Map::HiRom),
     Kind::Cx4,
@@ -55,6 +57,8 @@ const KINDS: [Kind; 8] = [
     Kind::Dsp1,
     Kind::Sdd1,
     Kind::Spc7110,
+    Kind::Obc1,
+    Kind::Srtc,
 ];
 
 /// 2000-02-28 23:59:58.
@@ -249,6 +253,17 @@ fn chip_part(random: &mut Random, kind: Kind, code: &mut Vec<u8>) {
             store(code, 0x4820 + u16::from(a % 16), b);
             read(code, 0x4828 + u16::from(c % 8), b);
         }
+        (Kind::Obc1, 0..=3) => store(code, 0x7FF0 + u16::from(a & 7), b),
+        (Kind::Obc1, _) => read(code, 0x7FF0 + u16::from(a & 7), b),
+        // The clock is set or read, or anything is sent.
+        (Kind::Srtc, 0) => {
+            for value in [0xE, 4, 0xD, 0xE, 0, a, b, c, 3, 1, 2, 8, 2, 2, 0, 0, 10, 0xD] {
+                store(code, 0x2801, value);
+            }
+        }
+        (Kind::Srtc, 1) => store(code, 0x2801, a),
+        (Kind::Srtc, 2) => store(code, 0x2801, 0xD),
+        (Kind::Srtc, _) => read(code, 0x2800 + u16::from(a & 1), b),
         // The clock is set, or read.
         (Kind::Spc7110, _) => {
             store(code, 0x4840, 1);
@@ -301,7 +316,7 @@ fn sa1_part(random: &mut Random, code: &mut Vec<u8>) {
 fn chip_program(random: &mut Random, kind: Kind) -> Vec<u8> {
     let mut code = Vec::new();
     match kind {
-        Kind::Plain(_) | Kind::Dsp1 => {}
+        Kind::Plain(_) | Kind::Dsp1 | Kind::Obc1 | Kind::Srtc => {}
         // Data to decompress.
         Kind::Sdd1 | Kind::Spc7110 => code.extend((0..0x800).map(|_| random.byte())),
         // Jumps, waits, accesses to the cartridge, and anything.
@@ -356,6 +371,8 @@ fn game(random: &mut Random, kind: Kind) -> Vec<u8> {
         Kind::Dsp1 => (Map::HiRom, 0x05, 0x1_0000),
         Kind::Sdd1 => (Map::LoRom, 0x45, 0x1_0000),
         Kind::Spc7110 => (Map::HiRom, 0xF9, 0x11_0000),
+        Kind::Obc1 => (Map::LoRom, 0x25, 0x1_0000),
+        Kind::Srtc => (Map::HiRom, 0x55, 0x1_0000),
     };
     let mut file = rom(size, map, chip, 5);
     if kind == Kind::Spc7110 {
@@ -419,7 +436,7 @@ fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Con
                 store(&mut code, at, value);
             }
         }
-        Kind::SuperFx | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 => {}
+        Kind::SuperFx | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 | Kind::Obc1 | Kind::Srtc => {}
         Kind::Sa1 => {
             let [low, high] = CHIP_PROGRAM.to_le_bytes();
             let [handler, page] = SA1_HANDLER.to_le_bytes();
@@ -442,7 +459,7 @@ fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Con
     let irq = handlers.len();
     handlers.extend([0x48, 0xAD, 0x11, 0x42, 0xE6, 0x11]);
     match kind {
-        Kind::Plain(_) | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 => {}
+        Kind::Plain(_) | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 | Kind::Obc1 | Kind::Srtc => {}
         Kind::Cx4 => [1, 0].into_iter().for_each(|value| store(&mut handlers, 0x7F51, value)),
         Kind::SuperFx => handlers.extend([0xAD, 0x31, 0x30]),
         Kind::Sa1 => store(&mut handlers, 0x2202, 0xA0),
@@ -510,7 +527,9 @@ fn chip_works(console: &Console) -> bool {
         Some(Chip::SuperFx(gsu, _)) => gsu.running(),
         Some(Chip::Sa1(sa1)) => sa1.processor_time() > sa1.time(),
         // They are only at work in an access, or have no work that stays.
-        Some(Chip::Dsp1(..) | Chip::Sdd1(_) | Chip::Spc7110(_)) => false,
+        Some(Chip::Dsp1(..) | Chip::Sdd1(_) | Chip::Spc7110(_) | Chip::Obc1(_) | Chip::Srtc(_)) => {
+            false
+        }
     }
 }
 
@@ -829,6 +848,16 @@ fn no_damaged_state_can_stop_one_with_an_spc7110_and_its_clock() {
     check_damage(Kind::Spc7110, Moment::Any, 0x8888_9999_AAAA_BBB5);
 }
 
+#[test]
+fn no_damaged_state_can_stop_one_with_an_obc1() {
+    check_damage(Kind::Obc1, Moment::Any, 0x9999_AAAA_BBBB_CCC7);
+}
+
+#[test]
+fn no_damaged_state_can_stop_one_with_an_s_rtc() {
+    check_damage(Kind::Srtc, Moment::Any, 0xAAAA_BBBB_CCCC_DDD9);
+}
+
 /// A console with a cartridge that has an SPC7110 and a clock, at a time.
 fn with_clock(time: u64) -> Console {
     let mut random = Random(9);
@@ -897,7 +926,10 @@ fn the_layout_of_a_state_is_the_one_of_its_version() {
     let [plain, cx4, gsu, sa1] =
         [10981133087580633158, 7700216350836657341, 2245677303522539895, 5255591618205767390];
     let [dsp1, sdd1, spc7110] = [11262974344656637225, 16460546538192501949, 16212824066204827674];
-    assert_eq!(layouts, [plain, plain, cx4, gsu, sa1, dsp1, sdd1, spc7110]);
+    let [obc1, srtc] = [1093327018428704641, 4375875381791987735];
+    let chips = [cx4, gsu, sa1, dsp1, sdd1, spc7110, obc1, srtc];
+    assert_eq!(layouts[..2], [plain, plain]);
+    assert_eq!(layouts[2..], chips);
 }
 
 #[test]

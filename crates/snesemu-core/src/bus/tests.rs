@@ -735,6 +735,40 @@ fn an_spc7110_has_its_registers_rom_and_ram() {
 }
 
 #[test]
+fn an_obc1_has_the_ram_at_6000_and_leaves_the_rom() {
+    let (mut bus, file) = with_chip(Map::LoRom, 0x25, 0x10_0000, 3);
+    stop_time(&mut bus);
+    let plain = with_chip(Map::LoRom, 0, 0x10_0000, 0).0;
+    for (page, (place, plain)) in bus.places.iter().zip(&plain.places).enumerate() {
+        let address = (page << PAGE_BITS) as u32;
+        let is_its = address & 0x40_E000 == 0x6000;
+        assert_eq!(*place, if is_its { Place::Chip } else { *plain }, "{address:06X}");
+    }
+    assert_eq!(bus.load(0x81_8123), file[0x8123]);
+    // Sprite 5 has bits 2 and 3 of the second byte.
+    for (register, value) in [(0x7FF5, 1), (0x7FF6, 5), (0x7FF2, 0x42), (0x7FF4, 0x02)] {
+        bus.store(0x80_0000 | register, value);
+    }
+    assert_eq!([bus.load(0x3F_7816), bus.load(0x7A01)], [0x42, 0xF0 | 0x0B]);
+    assert_eq!(bus.cartridge.battery().map(|ram| ram[0x1816]), Some(0x42));
+}
+
+#[test]
+fn an_s_rtc_has_two_registers_and_leaves_the_rest_of_the_cartridge() {
+    let (mut bus, _) = with_chip(Map::HiRom, 0x55, 0x10_0000, 3);
+    stop_time(&mut bus);
+    let plain = with_chip(Map::HiRom, 2, 0x10_0000, 3).0;
+    assert_eq!(bus.places, plain.places);
+    for value in [0xE, 4, 0xD, 0xE, 0, 5, 4, 3, 2, 1, 2, 1, 1, 8, 5, 9, 9, 0xD] {
+        bus.store(0x2801, value);
+    }
+    let read: [u8; 14] = std::array::from_fn(|_| bus.load(0x80_2800));
+    assert_eq!(read, [0xF, 5, 4, 3, 2, 1, 2, 1, 1, 8, 5, 9, 9, 5]);
+    assert_eq!(bus.load(0x2801), bus.open_bus);
+    assert!(bus.clock_written);
+}
+
+#[test]
 fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
     for (kind, sub, size) in [
         (0xF3, 0x10, 0x10_0000),
