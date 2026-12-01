@@ -340,6 +340,45 @@ the two games went from 16 pictures to 737 to 746, and no other SA-1 file change
 from the documents: the RAM is protected only while *both* sides have their writes off. That still has no document and no measurement. It is in the
 real code since `362375d`, with a test that failed before it. There, the two games showed 1,131 and 1,140 pictures in 2,400 frames.
 
+## A DMA that was cut off
+
+Agents who looked at the pictures of the first sweep saw that *Jumpin' Derby* had stripes in its pale parts, and hardly any
+text. In the race, there were only broken lines for the text and the horse. Many things were looked at before the cause:
+
+| What it could be | What was found |
+|---|---|
+| writes to video memory that are lost while the picture is drawn | none were lost |
+| results of the multiplier that are read too early | none were |
+| what main memory has when the console is turned on | `$00`, `$55` and `$FF` gave the same pictures |
+| the SA-1's reader of bits. fullsnes says that this game uses it, and no other of four games that were compared read from it | the decompression that uses it made 338 copies, and each one ended where it should |
+| the colours | they were right. The pale parts show the background colour where BG3 is transparent, and **BG3's tiles were wrong** |
+
+Most of the tiles still had `$FF`, which is what BW-RAM has when the console is turned on. The game copies its letters
+there with the SA-1's own DMA. A log showed that it turns DMA off 8 clocks after each start. Here, that ended the DMA. That was a guess.
+
+**The first fix was not right, and neither was the reason for it.** With it, turning DMA off did nothing. The reason was that the game
+waits for longer after a longer DMA, which the first lines of the log seemed to show. The pale parts were right then, but a letter
+was still broken, and others were missing. More of the log showed why: most of the time, the next DMA starts 332 clocks after the one before,
+also when that takes 2,304. **So the game does not wait at all.** It seems that the SA-1's processor stops until the DMA is done.
+
+A private copy ran four rules on all 50 files with an SA-1:
+
+| The rule | *Jumpin' Derby* | The other 49 |
+|---|---|---|
+| as it was | stripes, and no text | |
+| turning DMA off does not end it | a letter is broken | all the same |
+| **the processor stops for a DMA from the ROM** | **the text can be read, and is whole** | 48 the same, and *Marvelous* shows 903 pictures in place of 902 |
+| it stops for each DMA | the same | the same as with the rule above |
+
+**The third one is used,** as it is the smaller change. It also fits fullsnes: the bit that says if a DMA or the processor
+comes first is only for DMAs between BW-RAM and I-RAM. That the processor also stops when the ROM's data goes to I-RAM is a guess. One
+of the older tests said that the processor runs on during a DMA from the ROM, which had been a guess. It now uses a DMA
+from BW-RAM. Two new tests have what the game does, and that the processor runs on between the memories. They failed before. All 50 files give the same with
+whole lines as dot by dot, for 1,500 frames each.
+
+**What is still not known:** what the chip does when DMA is turned off during a DMA that does not stop the processor, and whether the processor
+really stops or only waits for the ROM. A program on a console with such a chip can show this, if it counts in a loop during DMAs.
+
 ## When the script is the cause
 
 *Dragon Ball Z: Hyper Dimension* was said to be stuck, as it showed few pictures. **It is not.** Without any press, the Japanese

@@ -1,6 +1,7 @@
 # Super Nintendo Entertainment System games
 
-snesemu runs most of the Super Nintendo games that were tried, from `.sfc` and `.smc` files and from ZIPs. It needs no
+In a first test of 3,037 releases, 3,024 showed a picture. In 854 of them, an agent also saw that the game itself was running and answered
+the directions. **This does not say that they can be played to the end.** snesemu opens `.sfc` and `.smc` files, also in ZIPs. It needs no
 BIOS, boot ROM or other file. Eight kinds of chips in cartridges are there: the Super FX, the SA-1, the Cx4, the S-DD1, the
 SPC7110, the OBC1 and the S-RTC, and a part of the DSP-1. **It is new:** nobody has played a game to its end, or listened to its
 sound. Games that use the DSP-1 for their ground, such as Super Mario Kart, have no right ground yet.

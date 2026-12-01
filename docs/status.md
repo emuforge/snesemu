@@ -38,17 +38,27 @@ Unless something else is said, each ran for 2,400 frames (40 to 48 seconds, depe
 
 ## In games
 
-Two random samples of 240 retail files without a chip ran for 2,400 frames each, with simple presses. 236 and 238 showed
-more than 10 different pictures, and none crashed. The second run of both, after the fixes to TIMEUP and the sound's timers
-(`362375d`), gave the same numbers. 32 and 27 files had slightly different counts then. In none of them was the number of pictures or of frames
-with sound more than 20% lower. Nobody looked into the rest. The pictures of the first sample were looked at once, small, in an earlier run.
-**That they start and draw does not say that they can be played.**
+**The first full sweep** (`e9b2ae5`, 2026-12-01) has 3,037 releases of 2,121 licensed retail games. Each ran for 60 of the console's seconds with
+presses that the lab makes. [Each game's result](https://emuforge.org/emulators/snesemu/compatibility/) is on the site.
 
-**The ones that did not get that far:**
+| How far a release got | Releases |
+|---|---|
+| **In game:** the directions change what happens, and an agent saw that the picture was of the game | 854 |
+| **Responds** to the controls, which can be in a menu | 1,417 |
+| It shows a picture | 753 |
+| Nothing: 9 were refused for a chip that is not there, and 4 ran without a picture | 13 |
 
-- The XBAND's modem and the game for Super Game Boy 2 are not there.
-- *Derby Stallion 96* and *Sound Novel Tsukuru* are in both samples. They go on since `2dc121c`, [with their own
-  map](hw/cartridges.md#what-is-where). The samples were not run again after that.
+None crashed or hung. **This does not say that a game can be played,** and none is listed as playable. A sweep of the build before, with
+nearly the same games, gave the same result for each release that was in both, but for *Tintin in Tibet*. That game's country code was changed in between.
+
+Agents looked at all pictures that can be public, and at those of the 2,184 releases in which the directions did something. The main agent then looked at 84
+of the "in game" ones, chosen at random, and all were of the game. Where it was not clear, a release was left out of "in game".
+
+**These were seen:**
+
+- In this sweep, *Jumpin' Derby* had stripes in the pale parts of its pictures, and most of its text was missing. [Its cause was found
+  after it](how-it-was-made.md#a-dma-that-was-cut-off). Since then, its text can be read. The race was not looked at again.
+- The ground is missing in races of *Super Mario Kart* (seen in the European release) and *Battle Racers*. The DSP-1 does not have its commands for that.
 
 **These were seen, and not looked into:**
 
@@ -90,4 +100,3 @@ and what is missing here. Take a row out when a test shows that it is kept.
 | 5 | rewind |
 | 6 | savestates are there, with tests with random programs. With games, only one was tried |
 | 8 | the standard for its speed |
-| 9 | the lab is there. Nothing is published yet |
