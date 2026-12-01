@@ -58,6 +58,7 @@ impl Bus {
             chip: _,
             chip_at: _,
             chip_irq: _,
+            chip_left: _,
             clock_written: _,
             ppu: _,
             sound: _,

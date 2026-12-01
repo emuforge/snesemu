@@ -198,6 +198,18 @@ impl Buffer {
         usize::from(if self.interlaced { line * 2 + field } else { line })
     }
 
+    /// Whether the row of `line`, which counts from 0, is as [`put`](Self::put) leaves it
+    /// after all of it was drawn. Rows of an interlaced picture never count.
+    pub fn is_as_drawn(&self, line: u16, hires: bool) -> bool {
+        let kind = if hires { Row::High } else { Row::Low };
+        !self.interlaced && self.rows[usize::from(line)] == kind
+    }
+
+    /// Whether the picture that is being drawn is interlaced.
+    pub fn interlaced(&self) -> bool {
+        self.interlaced
+    }
+
     /// Starts a picture. It keeps its rows until they are drawn again, so that an
     /// interlaced one still has the other field's.
     pub fn begin(&mut self, interlaced: bool) {

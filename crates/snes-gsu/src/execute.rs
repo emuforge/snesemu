@@ -26,6 +26,99 @@ pub(crate) const fn operands(opcode: u8) -> u8 {
     }
 }
 
+/// What opcodes do, so that finding it takes only one jump. The names are those of the first instruction
+/// in [`Gsu::step`].
+#[derive(Clone, Copy)]
+enum Kind {
+    Stop,
+    Nop,
+    Cache,
+    Lsr,
+    Rol,
+    Branch,
+    To,
+    With,
+    Store,
+    Loop,
+    Alt,
+    Load,
+    Plot,
+    Swap,
+    Colour,
+    Not,
+    Add,
+    Subtract,
+    Merge,
+    And,
+    Multiply,
+    StoreBack,
+    Link,
+    Sex,
+    Asr,
+    Ror,
+    Jump,
+    Lob,
+    LongMultiply,
+    ByteOperand,
+    From,
+    Hib,
+    Or,
+    Inc,
+    Getc,
+    Dec,
+    Getb,
+    WordOperand,
+}
+
+const KINDS: [Kind; 256] = {
+    let mut kinds = [Kind::Nop; 256];
+    let mut opcode = 0;
+    while opcode < 256 {
+        kinds[opcode] = match opcode as u8 {
+            STOP => Kind::Stop,
+            NOP => Kind::Nop,
+            CACHE => Kind::Cache,
+            0x03 => Kind::Lsr,
+            0x04 => Kind::Rol,
+            0x05..=0x0f => Kind::Branch,
+            0x10..=0x1f => Kind::To,
+            0x20..=0x2f => Kind::With,
+            0x30..=0x3b => Kind::Store,
+            0x3c => Kind::Loop,
+            0x3d..=0x3f => Kind::Alt,
+            0x40..=0x4b => Kind::Load,
+            0x4c => Kind::Plot,
+            0x4d => Kind::Swap,
+            0x4e => Kind::Colour,
+            0x4f => Kind::Not,
+            0x50..=0x5f => Kind::Add,
+            0x60..=0x6f => Kind::Subtract,
+            0x70 => Kind::Merge,
+            0x71..=0x7f => Kind::And,
+            0x80..=0x8f => Kind::Multiply,
+            0x90 => Kind::StoreBack,
+            0x91..=0x94 => Kind::Link,
+            0x95 => Kind::Sex,
+            0x96 => Kind::Asr,
+            0x97 => Kind::Ror,
+            0x98..=0x9d => Kind::Jump,
+            0x9e => Kind::Lob,
+            0x9f => Kind::LongMultiply,
+            0xa0..=0xaf => Kind::ByteOperand,
+            0xb0..=0xbf => Kind::From,
+            0xc0 => Kind::Hib,
+            0xc1..=0xcf => Kind::Or,
+            0xd0..=0xde => Kind::Inc,
+            0xdf => Kind::Getc,
+            0xe0..=0xee => Kind::Dec,
+            0xef => Kind::Getb,
+            0xf0..=0xff => Kind::WordOperand,
+        };
+        opcode += 1;
+    }
+    kinds
+};
+
 impl Gsu {
     /// Runs instructions that start before `end`, until one is STOP or the log has no room.
     /// If the GSU waits for a bus, time passes until `end`.
@@ -36,7 +129,9 @@ impl Gsu {
                 self.clock = end;
                 return;
             }
+            let began = self.clock;
             self.step(memory);
+            memory.log.did(began, self);
         }
     }
 
@@ -75,23 +170,25 @@ impl Gsu {
         let source = self.register(from);
         let n = opcode & 0xf;
 
-        match opcode {
-            STOP => self.stopping = true,
-            NOP => {}
-            CACHE => self.move_cache(memory),
+        // No arm has a condition, so this is one jump. The same with opcodes was a few comparisons and
+        // then a jump, and took 9% more time in all of a game.
+        match KINDS[opcode as usize] {
+            Kind::Stop => self.stopping = true,
+            Kind::Nop => {}
+            Kind::Cache => self.move_cache(memory),
             // LSR
-            0x03 => {
+            Kind::Lsr => {
                 self.carry = source & 1 != 0;
                 self.result(target, source >> 1, memory);
             }
             // ROL
-            0x04 => {
+            Kind::Rol => {
                 let value = source << 1 | u16::from(self.carry);
                 self.carry = source & 0x8000 != 0;
                 self.result(target, value, memory);
             }
             // BRA, BGE, BLT, BNE, BEQ, BPL, BMI, BCC, BCS, BVC, BVS
-            0x05..=0x0f => {
+            Kind::Branch => {
                 self.prefix = prefix;
                 let distance = self.operand(memory) as i8;
                 let taken = match opcode {
@@ -111,14 +208,18 @@ impl Gsu {
                     self.jump(self.r[15].wrapping_add_signed(distance.into()));
                 }
             }
-            // MOVE, after WITH
-            0x10..=0x1f if with => self.set(n, source, memory),
-            // TO
-            0x10..=0x1f => self.prefix = Prefix { target: n, ..prefix },
+            // MOVE, after WITH, and TO
+            Kind::To => {
+                if with {
+                    self.set(n, source, memory);
+                } else {
+                    self.prefix = Prefix { target: n, ..prefix };
+                }
+            }
             // WITH
-            0x20..=0x2f => self.prefix = Prefix { source: n, target: n, with: true, alt },
+            Kind::With => self.prefix = Prefix { source: n, target: n, with: true, alt },
             // STW, STB
-            0x30..=0x3b => {
+            Kind::Store => {
                 let address = self.register(n);
                 if alt & ALT1 == 0 {
                     self.store_word(address, source, memory);
@@ -128,7 +229,7 @@ impl Gsu {
                 }
             }
             // LOOP
-            0x3c => {
+            Kind::Loop => {
                 let count = self.register(12).wrapping_sub(1);
                 self.set(12, count, memory);
                 self.sign_and_zero(count);
@@ -137,9 +238,9 @@ impl Gsu {
                 }
             }
             // ALT1, ALT2, ALT3. They are added to what is there.
-            0x3d..=0x3f => self.prefix = Prefix { alt: alt | (n - 0xc), ..prefix },
+            Kind::Alt => self.prefix = Prefix { alt: alt | (n - 0xc), ..prefix },
             // LDW, LDB
-            0x40..=0x4b => {
+            Kind::Load => {
                 let address = self.register(n);
                 let value = if alt & ALT1 == 0 {
                     self.load_word(address, memory)
@@ -151,30 +252,36 @@ impl Gsu {
                 };
                 self.set(target, value, memory);
             }
-            // PLOT
-            0x4c if alt & ALT1 == 0 => self.plot(memory),
-            // RPIX. fullsnes does not know if it ever sets the sign. The whole result is
+            // PLOT, RPIX. fullsnes does not know if RPIX ever sets the sign. The whole result is
             // below $100, so it does not here. (A guess.)
-            0x4c => {
-                let value = self.read_pixel(memory).into();
-                self.result(target, value, memory);
+            Kind::Plot => {
+                if alt & ALT1 == 0 {
+                    self.plot(memory);
+                } else {
+                    let value = self.read_pixel(memory).into();
+                    self.result(target, value, memory);
+                }
             }
             // SWAP
-            0x4d => self.result(target, source.swap_bytes(), memory),
-            // COLOR
-            0x4e if alt & ALT1 == 0 => self.set_colour(source as u8),
-            // CMODE
-            0x4e => self.por = source as u8 & 0x1f,
+            Kind::Swap => self.result(target, source.swap_bytes(), memory),
+            // COLOR, CMODE
+            Kind::Colour => {
+                if alt & ALT1 == 0 {
+                    self.set_colour(source as u8);
+                } else {
+                    self.por = source as u8 & 0x1f;
+                }
+            }
             // NOT
-            0x4f => self.result(target, !source, memory),
+            Kind::Not => self.result(target, !source, memory),
             // ADD, ADC
-            0x50..=0x5f => {
+            Kind::Add => {
                 let carry = alt & ALT1 != 0 && self.carry;
                 let value = self.add(source, self.number(n, alt), carry);
                 self.set(target, value, memory);
             }
             // SUB, SBC, SUB #n and CMP, which is SUB without its result. Only SUB has a #n.
-            0x60..=0x6f => {
+            Kind::Subtract => {
                 let right = if alt == ALT2 { n.into() } else { self.register(n) };
                 let no_borrow = alt != ALT1 || self.carry;
                 let value = self.add(source, !right, no_borrow);
@@ -183,7 +290,7 @@ impl Gsu {
                 }
             }
             // MERGE. Zero means that some of the bits are set.
-            0x70 => {
+            Kind::Merge => {
                 let value = self.register(7) & 0xff00 | self.register(8) >> 8;
                 self.sign = value & 0x8080 != 0;
                 self.overflow = value & 0xc0c0 != 0;
@@ -192,13 +299,13 @@ impl Gsu {
                 self.set(target, value, memory);
             }
             // AND, BIC
-            0x71..=0x7f => {
+            Kind::And => {
                 let right = self.number(n, alt);
                 let right = if alt & ALT1 == 0 { right } else { !right };
                 self.result(target, source & right, memory);
             }
             // MULT, UMULT
-            0x80..=0x8f => {
+            Kind::Multiply => {
                 let right = self.number(n, alt) as u8;
                 let left = source as u8;
                 let value = if alt & ALT1 == 0 {
@@ -211,41 +318,43 @@ impl Gsu {
             }
             // SBK. **Guesses:** all loads and stores remember their address, and RAMBR is
             // as it is now. fullsnes says "probably" for the first, and that the second is unknown.
-            0x90 => self.store_word(self.ram_address, source, memory),
+            Kind::StoreBack => self.store_word(self.ram_address, source, memory),
             // LINK
-            0x91..=0x94 => self.set(11, self.r[15].wrapping_add(n.into()), memory),
+            Kind::Link => self.set(11, self.r[15].wrapping_add(n.into()), memory),
             // SEX
-            0x95 => self.result(target, source as i8 as u16, memory),
+            Kind::Sex => self.result(target, source as i8 as u16, memory),
             // ASR, DIV2
-            0x96 => {
+            Kind::Asr => {
                 self.carry = source & 1 != 0;
                 let half = (source as i16 >> 1) as u16;
                 let value = if alt & ALT1 != 0 && source == 0xffff { 0 } else { half };
                 self.result(target, value, memory);
             }
             // ROR
-            0x97 => {
+            Kind::Ror => {
                 let value = source >> 1 | u16::from(self.carry) << 15;
                 self.carry = source & 1 != 0;
                 self.result(target, value, memory);
             }
-            // JMP
-            0x98..=0x9d if alt & ALT1 == 0 => self.jump(self.register(n)),
-            // LJMP
-            0x98..=0x9d => {
-                self.pbr = self.register(n) as u8;
-                self.empty_cache(source);
-                self.jump(source);
+            // JMP, LJMP
+            Kind::Jump => {
+                if alt & ALT1 == 0 {
+                    self.jump(self.register(n));
+                } else {
+                    self.pbr = self.register(n) as u8;
+                    self.empty_cache(source);
+                    self.jump(source);
+                }
             }
             // LOB, whose sign is bit 7
-            0x9e => {
+            Kind::Lob => {
                 let value = source & 0xff;
                 self.set(target, value, memory);
                 self.sign = value & 0x80 != 0;
                 self.zero = value == 0;
             }
             // FMULT, LMULT
-            0x9f => {
+            Kind::LongMultiply => {
                 let product = i32::from(source as i16) * i32::from(self.register(6) as i16);
                 let high = (product >> 16) as u16;
                 self.clock += cycle * if self.multiplies_fast() { 3 } else { 7 };
@@ -264,35 +373,37 @@ impl Gsu {
                 }
             }
             // IBT, LMS, SMS
-            0xa0..=0xaf => {
+            Kind::ByteOperand => {
                 let operand = self.operand(memory);
                 self.move_memory(n, alt, u16::from(operand) * 2, operand as i8 as u16, memory);
             }
-            // MOVES, after WITH
-            0xb0..=0xbf if with => {
-                let value = self.register(n);
-                self.overflow = value & 0x80 != 0;
-                self.result(target, value, memory);
+            // MOVES, after WITH, and FROM
+            Kind::From => {
+                if with {
+                    let value = self.register(n);
+                    self.overflow = value & 0x80 != 0;
+                    self.result(target, value, memory);
+                } else {
+                    self.prefix = Prefix { source: n, ..prefix };
+                }
             }
-            // FROM
-            0xb0..=0xbf => self.prefix = Prefix { source: n, ..prefix },
             // HIB, whose sign is bit 7
-            0xc0 => {
+            Kind::Hib => {
                 let value = source >> 8;
                 self.set(target, value, memory);
                 self.sign = value & 0x80 != 0;
                 self.zero = value == 0;
             }
             // OR, XOR
-            0xc1..=0xcf => {
+            Kind::Or => {
                 let right = self.number(n, alt);
                 let value = if alt & ALT1 == 0 { source | right } else { source ^ right };
                 self.result(target, value, memory);
             }
             // INC
-            0xd0..=0xde => self.result(n, self.register(n).wrapping_add(1), memory),
+            Kind::Inc => self.result(n, self.register(n).wrapping_add(1), memory),
             // GETC, RAMB, ROMB
-            0xdf => match alt {
+            Kind::Getc => match alt {
                 // It waits for the RAM buffer, so that this still goes to the old bank.
                 ALT2 => {
                     self.clock = self.clock.max(self.store_ready);
@@ -309,13 +420,13 @@ impl Gsu {
                 }
             },
             // DEC
-            0xe0..=0xee => self.result(n, self.register(n).wrapping_sub(1), memory),
+            Kind::Dec => self.result(n, self.register(n).wrapping_sub(1), memory),
             // GETB, GETBH, GETBL, GETBS. **The other byte is Sreg's.** fullsnes says that it is
             // Dreg's, but games show that it is not. With Dreg's, Dirt Racer, Dirt Trax FX, Doom
             // and Yoshi's Island stop early or show a blank screen. With Sreg's, all four go on, and
             // the pictures of Star Fox, Vortex and Winter Gold stay as many. It was the only
             // difference between these runs.
-            0xef => {
+            Kind::Getb => {
                 let value = self.rom_buffer(memory);
                 let value = match alt {
                     ALT1 => u16::from(value) << 8 | source & 0xff,
@@ -326,7 +437,7 @@ impl Gsu {
                 self.set(target, value, memory);
             }
             // IWT, LM, SM
-            0xf0..=0xff => {
+            Kind::WordOperand => {
                 let low = self.operand(memory);
                 let value = u16::from_le_bytes([low, self.operand(memory)]);
                 self.move_memory(n, alt, value, value, memory);

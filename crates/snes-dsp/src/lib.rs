@@ -20,15 +20,19 @@
 //! bit. So the chip can get behind the SPC700, as long as it catches up before anything
 //! could see or change what it does:
 //!
-//! - **Before each access to a register,** and before a reset or a change of the sound setting.
-//! - **Before the SPC700 writes to a page in [`Access::reads`], or uses one in
-//!   [`Access::writes`].** [`Dsp::access`] gives them for a number of samples, and says when
-//!   they have to be found again. The chip also catches up when it did not for that long.
+//! - **Before a register that it changes by itself is read** ([`Dsp::is_status`]), **and before a
+//!   write to one that could do anything** ([`Dsp::write_matters`]). Also before a reset or a change of the
+//!   sound setting.
+//! - **Before the SPC700 changes a byte that the chip could use** ([`Access::uses`]), **and before it uses one that
+//!   the echo could write** ([`Access::changes`]). [`Dsp::access`] gives them for a number of samples, and
+//!   says when they have to be found again. Nearly all addresses are on none of its pages,
+//!   so these are a quick look. The chip also catches up when it did not for that long.
 //! - **Before a copy of it is saved,** and where the sound is needed.
 //!
 //! Catching up goes to the end of the step that comes before the access in the same cycle.
-//! Pages are coarse: where the echo's entry or a block is on a page that the SPC700 writes often, such as
-//! page 0 while ESA is 0, each of those writes makes the chip catch up.
+//! What the voices read is only known as pages. Where that is a page that the SPC700 often changes, each of
+//! those changes makes the chip catch up. The echo's bytes are exact, as with ESA 0 they are in page 0, which
+//! programs use all the time.
 //!
 //! [`Dsp::set_sound`] turns off what can only be heard.
 //!
@@ -123,7 +127,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use access::{Access, Pages};
+pub use access::{Access, EchoBytes, Pages};
 pub use dsp::{Dsp, RAM_SIZE, STEPS};
 
 /// What a modulated pitch is, for the sample of the voice before (15 bits). A factor is

@@ -11,12 +11,14 @@ use forge_state::state_struct;
 
 use crate::background::{self, Layer};
 use crate::beam::WIDTH;
-use crate::colour::{self, Palette, choose};
+use crate::colour::{self, FixedMath, Palette, choose};
 use crate::mode7;
 use crate::objects::ObjectLine;
 use crate::priority::{MODES, OBJECTS};
 use crate::registers::Registers;
 use crate::scene::{DEPTH, EMPTY, MARGIN, MATH, Pixels, Scene, Shared};
+use crate::strip::Strips;
+use crate::unchanged::{MODE_7_PAGES, Pages};
 use crate::window::{self, Mask, Windows};
 
 /// How the main pixel to the left was made, which high resolution needs. The masks have
@@ -54,12 +56,19 @@ impl Previous {
 pub struct Kept {
     windows: Windows,
     palette: Palette,
+    strips: Strips,
 }
 
 impl Kept {
     /// With nothing.
     pub fn new() -> Self {
-        Kept { windows: Windows::new(), palette: Palette::new() }
+        Kept { windows: Windows::new(), palette: Palette::new(), strips: Strips::new() }
+    }
+
+    /// Has to be called after any change of VRAM, and before something is drawn. The rest
+    /// remembers what it was made from.
+    pub fn vram_changed(&mut self) {
+        self.strips.vram_changed();
     }
 }
 
@@ -69,6 +78,13 @@ pub struct Colours {
     pub pixels: [u16; 2 * WIDTH],
     /// Whether there are two for each pixel.
     pub hires: bool,
+    /// What was used of VRAM, which can be too much. Objects are not in this.
+    pub pages: Pages,
+}
+
+/// Whether there are two colours for each pixel.
+pub fn is_hires(regs: &Registers) -> bool {
+    regs.hires() && !regs.forced_blank()
 }
 
 /// Whether colour math can do anything in this line.
@@ -85,16 +101,16 @@ pub fn draw(
     kept: &mut Kept,
 ) -> Colours {
     let regs = scene.regs;
-    let mut colours = Colours { pixels: [0; 2 * WIDTH], hires: false };
+    let mut colours = Colours { pixels: [0; 2 * WIDTH], hires: is_hires(regs), pages: 0 };
     if regs.forced_blank() {
         *previous = Previous::default();
         return colours;
     }
-    colours.hires = regs.hires();
     let math = has_math(regs);
     let sub_needed = colours.hires || (math && regs.cgwsel & 2 != 0);
     let shared = Shared::new(regs, math);
-    let [main, sub] = screens(scene, &shared, range.clone(), sub_needed, &mut kept.windows);
+    let ([mut main, sub], pages) = screens(scene, &shared, range.clone(), sub_needed, kept);
+    colours.pages = pages;
 
     let level = regs.inidisp & 0x0F;
     let target = &mut colours.pixels;
@@ -112,6 +128,27 @@ pub fn draw(
                 *colour = palette[usize::from(pixel as u8)];
             }
         }
+    } else if !clips
+        && regs.cgwsel & 2 == 0
+        && !colours.hires
+        && !regs.direct_colour()
+        && range.end == WIDTH
+    {
+        // This is the end of the line, so how the last pixel was made does not matter.
+        *previous = Previous::default();
+        let pixels = &mut main[MARGIN + range.start..MARGIN + range.end];
+        hide_math(regs, pixels, range, &mut kept.windows);
+        let math = FixedMath {
+            colour: regs.fixed_colour,
+            subtract: regs.cgadsub & 0x80 != 0,
+            halve: regs.cgadsub & 0x40 != 0,
+        };
+        let palette = kept.palette.get_with_math(scene.colours, level, math);
+        for (colour, &pixel) in target.iter_mut().zip(&*pixels) {
+            // Those with math come after the 256 without it.
+            let entry = (pixel & 0xFF) | ((pixel & MATH) / (MATH / 256));
+            *colour = palette[usize::from(entry)];
+        }
     } else {
         let mixer = Mixer::new(scene, &main, &sub, range.clone(), *previous, &mut kept.windows);
         match (colours.hires, regs.cgadsub & 0x80 != 0) {
@@ -125,6 +162,24 @@ pub fn draw(
         colour::darken(&mut target[..len], level);
     }
     colours
+}
+
+/// Takes [`MATH`] away from pixels where the colour window prevents math. It does not
+/// prevent it everywhere by itself, as there would be no math then.
+fn hide_math(regs: &Registers, pixels: &mut [u16], range: Range<usize>, windows: &mut Windows) {
+    let (outside, inside) = (regs.cgwsel & 0x10 != 0, regs.cgwsel & 0x20 != 0);
+    if outside == inside {
+        return;
+    }
+    windows.prepare(regs, window::COLOUR);
+    let window = windows.get(window::COLOUR);
+    if (inside && window.nowhere) || (outside && window.everywhere) {
+        return;
+    }
+    let outside = mask_if(outside);
+    for (pixel, &window) in pixels.iter_mut().zip(&window.mask[range]) {
+        *pixel &= !(MATH & (window ^ outside));
+    }
 }
 
 /// How much of a layer a screen shows.
@@ -157,49 +212,64 @@ fn shown(regs: &Registers, layer: usize, sub_needed: bool, windows: &mut Windows
 }
 
 /// Makes the main screen and, if it is needed, the sub screen. Layers that are off, or
-/// hidden in all of the line, are not drawn.
+/// hidden in all of the line, are not drawn. Also gives what was used of VRAM.
 fn screens(
     scene: &Scene<'_>,
     shared: &Shared,
     range: Range<usize>,
     sub_needed: bool,
-    windows: &mut Windows,
-) -> [Pixels; 2] {
+    Kept { windows, strips, .. }: &mut Kept,
+) -> ([Pixels; 2], Pages) {
     let regs = scene.regs;
+    let mut pages = 0;
     let mut screens = [EMPTY; 2];
     screens[0].fill(shared.backdrop);
-    let mut add = |shown: [Shown; 2], mask: &Mask, main: &Pixels, sub: &Pixels| {
-        for ((screen, shown), layer) in screens.iter_mut().zip(shown).zip([main, sub]) {
-            match shown {
-                Shown::None => {}
-                Shown::Part => overlay(screen, layer, Some(mask), range.clone()),
-                Shown::All => overlay(screen, layer, None, range.clone()),
+    let add =
+        |screens: &mut [Pixels; 2], shown: [Shown; 2], mask: &Mask, main: &Pixels, sub: &Pixels| {
+            for ((screen, shown), layer) in screens.iter_mut().zip(shown).zip([main, sub]) {
+                match shown {
+                    Shown::None => {}
+                    Shown::Part => overlay(screen, layer, Some(mask), range.clone()),
+                    Shown::All => overlay(screen, layer, None, range.clone()),
+                }
             }
-        }
-    };
+        };
     const NOWHERE: [Shown; 2] = [Shown::None; 2];
 
     if regs.mode() == 7 {
         let first = shown(regs, 0, sub_needed, windows);
         let second = if regs.extbg() { shown(regs, 1, sub_needed, windows) } else { NOWHERE };
         if first != NOWHERE || second != NOWHERE {
+            pages = MODE_7_PAGES;
             let (mut bg1, mut bg2) = (EMPTY, EMPTY);
             let target = (second != NOWHERE).then_some(&mut bg2);
             mode7::draw(scene, shared, range.start, range.end, &mut bg1, target);
-            add(first, &windows.get(0).mask, &bg1, &bg1);
-            add(second, &windows.get(1).mask, &bg2, &bg2);
+            add(&mut screens, first, &windows.get(0).mask, &bg1, &bg1);
+            add(&mut screens, second, &windows.get(1).mask, &bg2, &bg2);
         }
     } else {
-        let mut pixels = Layer::EMPTY;
         for (layer, &words) in MODES[regs.mode()].words.iter().enumerate() {
             if words == 0 {
                 continue;
             }
             let shown = shown(regs, layer, sub_needed, windows);
-            if shown != NOWHERE {
-                background::draw(scene, shared, layer, range.start, range.end, &mut pixels);
+            // Often only one screen has the layer, without a window.
+            let only = match shown {
+                _ if !background::can_be_added(regs, layer) => None,
+                [Shown::All, Shown::None] => Some(0),
+                [Shown::None, Shown::All] => Some(1),
+                _ => None,
+            };
+            if let Some(screen) = only {
+                let screen = &mut screens[screen];
+                background::add(scene, shared, layer, range.clone(), strips, screen);
+                pages |= background::pages(regs, layer, strips);
+            } else if shown != NOWHERE {
+                let mut pixels = Layer::EMPTY;
+                background::draw(scene, shared, layer, range.clone(), strips, &mut pixels);
+                pages |= background::pages(regs, layer, strips);
                 let sub = if regs.hires_mode() { &pixels.sub } else { &pixels.main };
-                add(shown, &windows.get(layer).mask, &pixels.main, sub);
+                add(&mut screens, shown, &windows.get(layer).mask, &pixels.main, sub);
             }
         }
     }
@@ -208,10 +278,10 @@ fn screens(
         let shown = shown(regs, OBJECTS, sub_needed, windows);
         if shown != NOWHERE {
             let pixels = object_pixels(scene.objects, shared, range.clone());
-            add(shown, &windows.get(OBJECTS).mask, &pixels, &pixels);
+            add(&mut screens, shown, &windows.get(OBJECTS).mask, &pixels, &pixels);
         }
     }
-    screens
+    (screens, pages)
 }
 
 /// All bits if `set`, and otherwise none.

@@ -76,8 +76,8 @@ pub struct Interrupts {
 /// What the CPU is connected to.
 ///
 /// Each call of [`read`](Bus::read), [`read_vector`](Bus::read_vector),
-/// [`write`](Bus::write) and [`idle`](Bus::idle) is exactly one CPU cycle. The others take
-/// no time. Addresses have 24 bits, with the bank in bits 16 to 23.
+/// [`write`](Bus::write) and [`idle`](Bus::idle) is exactly one CPU cycle, and
+/// [`read_program`](Bus::read_program) is two. The others take no time. Addresses have 24 bits, with the bank in bits 16 to 23.
 pub trait Bus {
     /// A cycle that reads a byte: an opcode, the rest of an instruction, or data. (VDA or
     /// VPA is high, and RWB is high.)
@@ -90,6 +90,13 @@ pub trait Bus {
     #[inline]
     fn read_vector(&mut self, address: u32) -> u8 {
         self.read(address)
+    }
+
+    /// Two cycles that read two bytes of an instruction one after the other. Neither is its
+    /// last cycle. This is only for speed: it has to do all that two [`read`](Bus::read)s do.
+    #[inline]
+    fn read_program(&mut self, low: u32, high: u32) -> u16 {
+        u16::from_le_bytes([self.read(low), self.read(high)])
     }
 
     /// A cycle that writes a byte. (VDA is high, and RWB is low.)
@@ -305,7 +312,7 @@ impl Cpu {
     /// Runs one instruction or one sequence that enters an interrupt. For MVN and MVP, this
     /// is one byte of the move. While WAI or STP has stopped the CPU, it is one internal
     /// cycle.
-    #[inline]
+    #[inline(always)]
     pub fn step<B: Bus>(&mut self, bus: &mut B) {
         if self.next == Next::Instruction {
             let opcode = self.fetch(bus);
@@ -316,6 +323,8 @@ impl Cpu {
     }
 
     /// Every step that is not an instruction.
+    #[cold]
+    #[inline(never)]
     fn step_other<B: Bus>(&mut self, bus: &mut B) {
         match self.next {
             Next::Instruction => unreachable!("step runs the instructions"),
@@ -459,25 +468,9 @@ impl Cpu {
 
     /// Reads the next byte of the instruction. PC stays in its bank (data sheet, 3.4).
     ///
-    /// **Every byte of an instruction is read here,** each in its own cycle, with its
-    /// opcode first. Only the opcode that an interrupt fetches and does not use is read
+    /// **Every byte of an instruction is read here or in [`fetch_word`](Cpu::fetch_word),** with
+    /// its opcode first. Only the opcode that an interrupt fetches and does not use is read
     /// elsewhere.
-    ///
-    /// If a bus can give several bytes at once, this is where they would be used. A step
-    /// would ask for up to 4 bytes before its opcode, and keep them in a local value that
-    /// it passes on to here, and never in [`Cpu`]. Then this would tell the bus which byte
-    /// it took, in that byte's cycle. The bus would do all that a read does (the time,
-    /// what else runs, and the value that stays on the open bus), but would not look for
-    /// the byte. That is only right if nothing can change the bytes before they are
-    /// read, and only if reading them has no other effect:
-    ///
-    /// - They have to be in memory that the program or DMA cannot write, such as ROM.
-    ///   **JSL and `JSR (a,x)` write to the stack before their last byte,** and other parts
-    ///   can write during any cycle. A cartridge chip that can change what is there has to
-    ///   be ruled out too.
-    /// - Bytes after the end of the bank are at its start, as PC wraps, and those past the
-    ///   end of the memory's own page or block need another lookup.
-    /// - In all other cases, each byte is read as it is now.
     #[inline]
     fn fetch<B: Bus>(&mut self, bus: &mut B) -> u8 {
         let value = bus.read(self.program_address(self.pc));
@@ -485,12 +478,14 @@ impl Cpu {
         value
     }
 
-    /// Reads the next two bytes of the instruction, neither of which is its last cycle.
+    /// Reads the next two bytes of the instruction, neither of which is its last cycle. There is
+    /// nothing between both cycles, so a bus can do them at once ([`Bus::read_program`]).
     #[inline]
     fn fetch_word<B: Bus>(&mut self, bus: &mut B) -> u16 {
-        let low = self.fetch(bus);
-        let high = self.fetch(bus);
-        u16::from_le_bytes([low, high])
+        let next = self.pc.wrapping_add(1);
+        let word = bus.read_program(self.program_address(self.pc), self.program_address(next));
+        self.pc = next.wrapping_add(1);
+        word
     }
 
     /// Puts S back in page 1 in emulation mode.

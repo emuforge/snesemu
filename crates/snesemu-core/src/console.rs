@@ -5,6 +5,7 @@ use snes_65816::Cpu;
 use snes_ppu::Picture;
 
 use crate::bus::Bus;
+use crate::bus::wait::Waits;
 use crate::cartridge::{Cartridge, ChipKind, Error, Video};
 use crate::chip::Chip;
 use crate::nec::{Nec, NecChips};
@@ -28,6 +29,7 @@ pub struct Settings {
 pub struct Console {
     cpu: Cpu,
     bus: Bus,
+    waits: Waits,
     video: Video,
     time: u64,
     /// What the battery keeps, for a cartridge with a clock: its RAM, and then the clock.
@@ -55,7 +57,8 @@ impl Console {
         let chip =
             cartridge.chip().map(|kind| Chip::new(kind, video, map, size, settings.time, chips));
         let bus = Bus::new(cartridge, video, settings.memory, chip.transpose()?);
-        let mut console = Self { cpu: Cpu::new(), bus, video, time: settings.time, kept: None };
+        let (cpu, waits) = (Cpu::new(), Waits::new());
+        let mut console = Self { cpu, bus, waits, video, time: settings.time, kept: None };
         console.keep();
         Ok(console)
     }
@@ -74,9 +77,7 @@ impl Console {
         self.bus.sound.clear_samples();
         self.bus.pads.set(held);
         let frame = self.bus.frames;
-        while self.bus.frames == frame {
-            self.cpu.step(&mut self.bus);
-        }
+        self.waits.run(&mut self.cpu, &mut self.bus, frame);
         self.bus.catch_up();
         self.keep();
     }
@@ -137,6 +138,7 @@ impl Console {
     /// then to [`Settings::time`], so this comes right after the console is turned on. A save of
     /// the RAM alone fits too, and leaves the clock.
     pub fn load_battery(&mut self, kept: &[u8]) -> bool {
+        self.bus.forget_ram();
         let size = self.bus.cartridge.ram_size();
         let Some((ram, rest)) = kept.split_at_checked(size).filter(|_| self.kept.is_some()) else {
             return self.bus.cartridge.load_battery(kept);
@@ -267,8 +269,11 @@ impl Console {
     }
 
     /// For tests and tools: the picture catches up at each access, and is drawn dot by dot. The
-    /// result is the same, and it takes much longer.
+    /// sound side goes cycle by cycle, and each step of the main processor is run. The result is
+    /// the same, and it takes much longer.
     pub fn set_exact(&mut self, on: bool) {
+        self.waits.off = on;
+        self.bus.sound.set_exact(on);
         self.bus.ppu.set_exact(on);
     }
 

@@ -125,6 +125,19 @@ impl Dma {
         (self.started, self.delay) = (channels, 1);
     }
 
+    /// Whether no DMA is started, and HDMA cannot write to memory until a register is written: it only
+    /// sends to the B-bus, and not to the port for main memory.
+    pub(crate) fn leaves_memory(&self) -> bool {
+        let is_safe = |channel: &Channel| {
+            let (size, offsets) = channel.unit();
+            let mut to =
+                offsets[..size].iter().map(|&offset| channel.b_address.wrapping_add(offset));
+            !channel.to_a_bus() && to.all(|address| address != 0x80)
+        };
+        let on = (0..8).filter(|index| self.hdma & 1 << index != 0);
+        self.started == 0 && on.into_iter().all(|index| is_safe(&self.channels[index]))
+    }
+
     /// Reads $4300 to $437F, if there is something.
     pub(crate) fn read(&self, address: u16) -> Option<u8> {
         let channel = &self.channels[usize::from(address >> 4 & 7)];

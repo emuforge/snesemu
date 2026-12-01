@@ -141,6 +141,7 @@ impl Chip {
     /// Finds what is not in a state, and says whether the rest can be.
     pub(crate) fn loaded(&mut self, cpu: &Cpu) -> bool {
         self.find_costs();
+        self.map.page = map::Page::NONE;
         // A processor that does not run stays behind, and goes on from now.
         let runs = self.signals.runs() && cpu.next != snes_65816::Next::Stopped;
         let now = self.now;
@@ -206,12 +207,13 @@ impl Chip {
     }
 
     /// A time before which the SA-1's program makes no new write by itself. Held ones do not count.
-    pub(crate) fn next_write(&self, cpu: &Cpu) -> u64 {
+    /// `waits` is until when it is known to wait.
+    pub(crate) fn next_write(&self, cpu: &Cpu, waits: u64) -> u64 {
         let wakes = match cpu.next {
             _ if !self.signals.runs() => NEVER,
             snes_65816::Next::Stopped => NEVER,
             snes_65816::Next::Wait => self.wakes(),
-            _ => self.clock,
+            _ => waits,
         };
         wakes.max(self.clock).saturating_add(FIRST_WRITE)
     }
@@ -290,7 +292,10 @@ impl Chip {
             0x2201 => self.signals.main_enabled = value,
             0x2202 => self.signals.main_flags &= !value,
             0x2203..=0x2208 => self.signals.write_vector(register, value),
-            0x2220..=0x2223 => self.map.blocks[usize::from(register & 3)] = value,
+            0x2220..=0x2223 => {
+                self.map.blocks[usize::from(register & 3)] = value;
+                self.map.page = map::Page::NONE;
+            }
             0x2224 => self.map.main_window = value,
             0x2226 => self.map.main_writes_bw_ram = value,
             0x2228 => self.map.protected = value,
@@ -308,6 +313,9 @@ pub(crate) struct Side<'a> {
     pub ram: &'a mut [u8],
     /// Writes to memory before this time are done at once. It is 0 when all have to be held.
     pub direct: u64,
+    /// Whether the program wrote something, or used what can be different the next time
+    /// ([`crate::waiting`]).
+    pub changed: bool,
 }
 
 impl Side<'_> {
@@ -374,6 +382,7 @@ impl Side<'_> {
     fn read_register(&mut self, register: u16) -> u8 {
         self.chip.clock += CYCLE;
         let clock = self.chip.clock;
+        self.changed |= matches!(register, 0x2302..=0x230D);
         match register {
             0x2301 => self.chip.signals.read_flags(self.chip.flags_now().0),
             0x2302..=0x2305 => self.chip.timer.read(register, clock),
@@ -432,6 +441,7 @@ impl Side<'_> {
     /// Does a write now, or holds it. After one that is held, all others of the same step are too.
     #[inline(always)]
     fn put(&mut self, place: Place, at: u32, mask: u8, value: u8) {
+        self.changed = true;
         let write = Write { time: self.chip.clock, place, at, mask, value };
         if write.time < self.direct {
             self.chip.perform(write, self.ram);
@@ -458,7 +468,7 @@ impl Bus for Side<'_> {
         match map::area(address) {
             Area::Rom => {
                 self.chip.clock += self.chip.costs.rom;
-                map::rom_byte(self.rom, self.chip.map.rom(address))
+                self.chip.map.read_rom(address, self.rom)
             }
             Area::Low(low) if matches!(map::low(low), Low::OwnIRam | Low::IRam) => {
                 self.read_i_ram(low)
@@ -499,6 +509,7 @@ impl Bus for Side<'_> {
     }
 
     fn acknowledge_nmi(&mut self) {
+        self.changed = true;
         self.chip.signals.nmi_latch = false;
     }
 }

@@ -235,7 +235,7 @@ impl Dsp {
             return Err(1);
         }
         // The block ends where the echo buffer starts again, so that no entry is used
-        // twice. With one entry, that is after each sample, if the echo writes it.
+        // twice. With only one entry, the echo goes sample by sample, if it writes it.
         let writes = self.flags & FLG_NO_ECHO_WRITE == 0;
         let length = match self.echo.offset {
             0 => u16::from(self.registers[EDL] & 15) << 11,
@@ -244,11 +244,14 @@ impl Dsp {
         let moves = length > 4;
         let samples = match moves {
             true => samples.min(usize::from((length - self.echo.offset) / 4)),
-            false if writes => 1,
             false => samples,
         };
         let echo_start = u16::from_be_bytes([self.echo.page, 0]).wrapping_add(self.echo.offset);
-        let bytes = if writes { samples as u16 * 4 } else { 0 };
+        let bytes = match (writes, moves) {
+            (false, _) => 0,
+            (true, true) => samples as u16 * 4,
+            (true, false) => 4,
+        };
 
         // What can be seen of each part.
         let audible = self.sound && self.flags & FLG_MUTE == 0;
@@ -375,16 +378,34 @@ impl Dsp {
         self.key_pass ^= samples % 2 != 0;
         self.echo.length = length;
 
-        let filtered = self.echo_samples(samples, echo_start, moves, filters, ram);
-        if writes {
-            for side in [LEFT, RIGHT] {
-                for sample in 0..samples {
-                    let echo = volume(filtered[side][sample].into(), feedback.into());
-                    let value = (clamp16(i32::from(echo_mix[side][sample]) + echo) & !1) as i16;
-                    let address = echo_start.wrapping_add((sample * 4 + side * 2) as u16);
-                    let [low, high] = value.to_le_bytes();
-                    ram[usize::from(address)] = low;
-                    ram[usize::from(address.wrapping_add(1))] = high;
+        // Writes what the echo makes of one side of a sample.
+        let write = |ram: &mut [u8; RAM_SIZE], entry: usize, side: usize, mix: i16, filtered| {
+            let echo = volume(i32::from(filtered), feedback.into());
+            let value = (clamp16(i32::from(mix) + echo) & !1) as i16;
+            let address = echo_start.wrapping_add((entry * 4 + side * 2) as u16);
+            let [low, high] = value.to_le_bytes();
+            ram[usize::from(address)] = low;
+            ram[usize::from(address.wrapping_add(1))] = high;
+        };
+        let mut filtered = [[0i16; BLOCK]; 2];
+        if writes && !moves {
+            // Each sample reads what the one before wrote, and both sides are read first.
+            for sample in 0..samples {
+                let one = self.echo_samples(1, echo_start, false, filters, ram);
+                for side in [LEFT, RIGHT] {
+                    let value = one[side][0];
+                    filtered[side][sample] = value;
+                    write(ram, 0, side, echo_mix[side][sample], value);
+                }
+            }
+        } else {
+            filtered = self.echo_samples(samples, echo_start, moves, filters, ram);
+            if writes {
+                for side in [LEFT, RIGHT] {
+                    let made = echo_mix[side].iter().zip(&filtered[side]).take(samples);
+                    for (entry, (&mix, &filtered)) in made.enumerate() {
+                        write(ram, entry, side, mix, filtered);
+                    }
                 }
             }
         }

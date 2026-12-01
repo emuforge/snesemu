@@ -1,6 +1,6 @@
 //! What the main processor reads and writes.
 
-use crate::bus::{Cartridge, Place, Work, ram_byte, rom_byte};
+use crate::bus::{Cartridge, Place, Work, ram_byte, repeated, rom_byte};
 use crate::cpu::PAGE;
 use crate::{Cx4, timing};
 
@@ -101,6 +101,17 @@ impl Ports {
 }
 
 impl Cx4 {
+    /// Where an address is in a ROM of a size, if it is ROM. **Only a chip that [is
+    /// quiet](Cx4::is_quiet) gives what is there.**
+    #[must_use]
+    pub fn rom_address(address: u32, size: usize) -> Option<usize> {
+        match Place::of(address) {
+            Place::Rom(at) if at < size => Some(at),
+            Place::Rom(at) if size != 0 => Some(repeated(at, size)),
+            _ => None,
+        }
+    }
+
     /// Reads for the main processor, after running up to the time. `None` is open bus.
     pub fn read(&mut self, address: u32, clock: u64, rom: &[u8], ram: &mut [u8]) -> Option<u8> {
         self.run_to(clock, rom, ram);

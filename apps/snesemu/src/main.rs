@@ -83,6 +83,15 @@ fn held_buttons(held: u16) -> u16 {
         .fold(0, |all, (at, bit)| if held & 1 << at != 0 { all | bit } else { all })
 }
 
+/// A colour with 5 bits each of red, green and blue as 8 bits each, with the highest three again as the lowest.
+/// All three are done at once, as this is for each dot of each frame.
+#[inline]
+fn rgba_of(colour: u16) -> [u8; 4] {
+    let colour = u32::from(colour);
+    let apart = colour & 0x1F | (colour & 0x3E0) << 3 | (colour & 0x7C00) << 6;
+    (apart << 3 | apart >> 2 & 0x07_0707 | 0xFF00_0000).to_le_bytes()
+}
+
 struct Game {
     console: Snes,
     /// The game without a copier's header, which its id is made from.
@@ -122,15 +131,13 @@ impl Console for Game {
 
     fn picture(&self, rgba: &mut Vec<u8>) -> (u32, u32) {
         let picture = self.console.picture();
-        rgba.clear();
-        for row in picture.pixels.chunks(picture.stride).take(picture.height) {
-            rgba.extend(row[..picture.width].iter().flat_map(|&colour| {
-                let [red, green, blue] = [0, 5, 10].map(|shift| {
-                    let value = (colour >> shift & 0x1F) as u8;
-                    value << 3 | value >> 2
-                });
-                [red, green, blue, 0xFF]
-            }));
+        // It has one size for many frames, so this is only done when that changes.
+        rgba.resize(picture.width * picture.height * 4, 0);
+        let rows = picture.pixels.chunks(picture.stride);
+        for (row, out) in rows.zip(rgba.chunks_exact_mut(picture.width * 4)) {
+            for (&colour, out) in row.iter().zip(out.as_chunks_mut().0) {
+                *out = rgba_of(colour);
+            }
         }
         (picture.width as u32, picture.height as u32)
     }
@@ -185,6 +192,15 @@ mod tests {
         let shape = square(256, false, 224);
         assert_eq!(square(512, false, 224), shape);
         assert_eq!(square(512, true, 448), shape);
+    }
+
+    #[test]
+    fn each_colour_has_its_5_bits_and_the_highest_3_of_them_again() {
+        for colour in 0..=0x7FFF {
+            let parts = [0, 5, 10].map(|shift| (colour >> shift & 0x1F) as u8);
+            let [red, green, blue] = parts.map(|value| value << 3 | value >> 2);
+            assert_eq!(rgba_of(colour), [red, green, blue, 0xFF], "{colour:04X}");
+        }
     }
 
     #[test]

@@ -71,6 +71,12 @@ impl Sdd1 {
         place(address & 0xFF_FFFF, self.banks)
     }
 
+    /// What $4804-$4807 have. No other register changes [`Sdd1::place`].
+    #[must_use]
+    pub fn banks(&self) -> [u8; 4] {
+        self.banks
+    }
+
     /// Where an address is in a ROM of a size, if it is ROM. This is the quick way for a core that has
     /// the ROM itself.
     #[must_use]

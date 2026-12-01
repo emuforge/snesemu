@@ -85,7 +85,10 @@ pub(crate) struct Map {
     pub writes_i_ram: u8,
     /// BBF.
     pub format: u8,
+    /// The page of 4 KB of the last read of the ROM, and where it is. It follows from the blocks.
+    pub page: Page,
 }
+// `page` is found again: [`Page::NONE`].
 state_struct!(Map {
     blocks,
     main_window,
@@ -96,9 +99,58 @@ state_struct!(Map {
     main_writes_i_ram,
     writes_i_ram,
     format,
-});
+} skip { page });
+
+/// A page of the ROM, for finding its bytes quickly. It is no part of a state or of a comparison. **Writing a block
+/// has to forget it.** It stays right as long as the ROM is the same one in all calls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Page {
+    number: u32,
+    start: u32,
+}
+
+impl PartialEq for Page {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Page {}
+
+impl Page {
+    /// No page has this number.
+    pub(crate) const NONE: Self = Self { number: u32::MAX, start: 0 };
+    const SIZE: u32 = 0x1000;
+
+    #[inline(always)]
+    pub(crate) fn has(&self, address: u32) -> bool {
+        address / Self::SIZE == self.number
+    }
+}
 
 impl Map {
+    /// Reads a byte of the ROM, at an address that has it.
+    #[inline(always)]
+    pub(crate) fn read_rom(&mut self, address: u32, rom: &[u8]) -> u8 {
+        let in_page = address % Page::SIZE;
+        if self.page.has(address)
+            && let Some(&value) = rom.get((self.page.start + in_page) as usize)
+        {
+            return value;
+        }
+        self.read_new_page(address, rom)
+    }
+
+    #[inline(never)]
+    fn read_new_page(&mut self, address: u32, rom: &[u8]) -> u8 {
+        let start = self.rom(address - address % Page::SIZE);
+        // All of the page is there, and is not a part that repeats.
+        if (start + Page::SIZE) as usize <= rom.len() {
+            self.page = Page { number: address / Page::SIZE, start };
+        }
+        rom_byte(rom, self.rom(address))
+    }
+
     /// After a reset (fullsnes, "SA-1 I/O Map").
     pub(crate) const RESET: Self = Self {
         blocks: [0, 1, 2, 3],
@@ -110,6 +162,7 @@ impl Map {
         main_writes_i_ram: 0,
         writes_i_ram: 0,
         format: 0,
+        page: Page::NONE,
     };
 
     /// Where an address is in the ROM's 8 MB, for both processors. Banks $C0-FF have four blocks of

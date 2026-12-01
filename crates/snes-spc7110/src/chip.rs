@@ -125,6 +125,18 @@ impl Spc7110 {
         place(address & 0xFF_FFFF, self.banks)
     }
 
+    /// What $4831-$4833 have. No other register changes [`Spc7110::place`].
+    #[must_use]
+    pub fn banks(&self) -> [u8; 3] {
+        self.banks
+    }
+
+    /// Whether $4830 lets the RAM be used.
+    #[must_use]
+    pub fn has_ram(&self) -> bool {
+        self.ram_control & 0x80 != 0
+    }
+
     /// Where an address is in a ROM file of a size, if it is ROM. This is the quick way for a core that
     /// has the ROM itself.
     #[must_use]
@@ -141,7 +153,7 @@ impl Spc7110 {
     #[must_use]
     pub fn ram_address(&self, address: u32, size: usize) -> Option<usize> {
         match self.place(address) {
-            Place::Ram(at) if self.ram_control & 0x80 != 0 => mirror(at, size),
+            Place::Ram(at) if self.has_ram() => mirror(at, size),
             _ => None,
         }
     }

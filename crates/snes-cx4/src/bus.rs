@@ -51,7 +51,7 @@ pub(crate) fn ram_byte(ram: &[u8], at: usize) -> u8 {
 /// Where an address is in a ROM whose size may be no power of two: the larger part is first, and
 /// the rest repeats until it is as large. This is the core's rule for all cartridges. It is 0 for
 /// an empty ROM.
-fn repeated(mut at: usize, mut size: usize) -> usize {
+pub(crate) fn repeated(mut at: usize, mut size: usize) -> usize {
     let mut start = 0;
     while size > 0 {
         let whole = size.next_power_of_two();

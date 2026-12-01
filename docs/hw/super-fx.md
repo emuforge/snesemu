@@ -161,8 +161,14 @@ TIMEUP (`$4211`) [does not show it](../how-it-was-made.md#timeup-and-the-cartrid
 **When the core runs the chip:** before its registers are used, before the ROM or the RAM that it has at that
 time is used, when it could next stop, and at the end of the frame. As any instruction can be followed by
 `STOP`, that next time is only a few clocks away while it runs. When its interrupt is kept off or has come, or
-when it waits for a memory, it needs nothing. The crate can also [run
-ahead](../architecture.md#doing-nothing), which the core does not use.
+when it waits for a memory, it needs nothing.
+
+### When it runs
+
+**So at its event, it runs ahead,** at most 2,000 clocks. It does not end a `STOP` there. Until then, the main
+processor can only change it with its registers. Before most uses of them, a saved state, or the end of a
+frame, the chip and its RAM are put back as they were, and run to the exact time. **Only reads of SFR's lower byte do not need that,** as games ask for it again and again. After
+the first such read, the chip keeps what it had after each instruction. It stops keeping it when the game stops reading it (`ahead.rs`).
 
 ### For example: one picture, step by step
 

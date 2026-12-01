@@ -1,20 +1,27 @@
 //! The ROM and the RAM while the GSU runs.
 
+use crate::Gsu;
 use crate::map::{Bus, bus, mirror};
 use crate::timing::Pace;
 
-/// What is told about each byte of the RAM before it is written.
+/// What is told about each byte of the RAM before it is written, and about each instruction.
 pub(crate) trait Log {
     /// The byte at `index` was `old`.
     fn note(&mut self, index: usize, old: u8);
 
-    /// Whether there is room for what any one instruction writes.
+    /// An instruction that began at a time was done.
+    fn did(&mut self, began: u64, gsu: &Gsu);
+
+    /// Whether there is room for what any one instruction does.
     fn has_room(&self) -> bool;
 }
 
 impl Log for () {
     #[inline]
     fn note(&mut self, _: usize, _: u8) {}
+
+    #[inline]
+    fn did(&mut self, _: u64, _: &Gsu) {}
 
     #[inline]
     fn has_room(&self) -> bool {

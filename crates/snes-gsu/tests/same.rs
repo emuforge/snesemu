@@ -210,6 +210,72 @@ fn looking_ahead_changes_nothing_and_is_never_too_late() {
 }
 
 #[test]
+fn the_status_and_what_it_has_are_known_at_any_time_while_it_is_ahead() {
+    let mut random = Random(0x1122_3344_5566_000d);
+    // How often the status was known, and not; with what bits; and what `reach` was used for.
+    let (mut known, mut unknown, mut ones, mut reached, mut stops) = (0, 0, 0, [0; 2], 0);
+    for round in 0..600 {
+        let mut plain = cart(&mut random);
+        let mut other = plain.clone();
+        let mut ahead = Ahead::new();
+        for _ in 0..30 {
+            let end = plain.now + pause(&mut random) * (1 + random.below(3));
+            let mut event = Some(plain.now);
+            while plain.now < end {
+                if event.is_some_and(|time| time <= plain.now) {
+                    let Cart { gsu, rom, ram, now, .. } = &mut other;
+                    event = ahead.look(gsu, plain.now, plain.now + 2000, rom, ram);
+                    *now = plain.now;
+                }
+                // Not later than the event, as a core does that first.
+                let most = [1, 3, 30, 300][random.below(4) as usize];
+                let now = (plain.now + 1 + random.below(most)).min(event.unwrap_or(end)).min(end);
+                plain.run_to(now);
+                other.now = now;
+                match random.below(8) {
+                    0 => {
+                        let Cart { gsu, rom, ram, .. } = &mut other;
+                        ahead.reach(gsu, now, rom, ram);
+                        let has =
+                            |gsu: &Gsu| (gsu.running(), gsu.has_rom(), gsu.has_ram(), gsu.irq());
+                        assert_eq!(has(&other.gsu), has(&plain.gsu), "{round} {now}");
+                        reached[usize::from(plain.gsu.running())] += 1;
+                        stops += u32::from(plain.gsu.irq());
+                        event = other.gsu.next_event();
+                    }
+                    1..=6 => {
+                        // The other registers are never given.
+                        let address = 0x3000 + random.below(0x500) as u32;
+                        let address = if random.once_in(3) { address } else { 0x3030 };
+                        match ahead.status(&other.gsu, address, now) {
+                            Some(status) => {
+                                known += 1;
+                                ones |= u32::from(status);
+                                let read = plain.clone().read(address);
+                                assert_eq!(Some(status), read, "{round} {now} {address:x}");
+                            }
+                            None => unknown += 1,
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if random.once_in(2) {
+                ahead.settle(&mut other.gsu, end, &other.rom, &mut other.ram);
+                assert!(plain == other, "{round}");
+                for access in access(&mut random, plain.gsu.running()) {
+                    let found = [&mut plain, &mut other].map(|cart| apply(cart, access));
+                    assert_eq!(found[0], found[1]);
+                }
+            }
+        }
+    }
+    println!("{known} known with {ones:x}, {unknown} not, {reached:?} reached, {stops} interrupts");
+    assert!(known > 10_000 && ones == 0x7e && unknown > 1000);
+    assert!(reached[0] > 1000 && reached[1] > 1000 && stops > 100);
+}
+
+#[test]
 fn looking_ahead_reaches_the_end_of_a_long_program() {
     // IWT R12,#5000, CACHE, MOVE R13,R15, LOOP, NOP, STOP
     let mut cart = Cart::with(&[0xfc, 0x88, 0x13, 0x02, 0x2f, 0x1d, 0x3c, 0x01, 0x00]);

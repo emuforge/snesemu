@@ -96,8 +96,7 @@ impl Timer {
     }
 
     /// The first time at which the output is another one, if nothing changes before then. It is
-    /// for passing waits, which is not built yet. Its test keeps it right until then.
-    #[cfg(test)]
+    /// for passing waits.
     pub fn next_output(&self) -> Option<u64> {
         let ticks = (self.time >> self.divider) + self.left();
         (self.on && self.running).then_some(ticks << self.divider)

@@ -4,18 +4,27 @@
 //! A chip runs when the main processor uses an address that is its own, and when it could next
 //! give an interrupt. It borrows the cartridge's ROM and RAM for that time. A game without a chip
 //! has no address or time for one.
+//!
+//! **Three things keep it from being asked when its answer is known:**
+//!
+//! - **Memory that it [leaves to the main processor](Chip::left)** is read and written without it.
+//! - **An SA-1 whose program only waits** is not run for reads ([`Chip::waits`]).
+//! - **A Super FX runs ahead** at its next event ([`Chip::run_event`]), so that the next one comes much
+//!   later. It knows what its status was at each time, and goes back for anything else that could
+//!   show or change what it did ([`Ahead`]). [`Chip::run_to`] also goes back, so that states and frames
+//!   never have anything that comes later.
 
 use forge_state::{StateIo, Stateful};
 use snes_cx4::{Cx4, Rate};
 use snes_dsp1::{Dsp1, Wiring};
-use snes_gsu::{Gsu, Model, Place, mirror, vector};
+use snes_gsu::{Ahead, Gsu, Model, Place, mirror, vector};
 use snes_obc1::Obc1;
 use snes_sa1::Sa1;
 use snes_sdd1::Sdd1;
 use snes_spc7110::Spc7110;
 use snes_srtc::Srtc;
 
-use crate::cartridge::{ChipKind, Error, Map, Video};
+use crate::cartridge::{ChipKind, Error, Map, PAGE_BITS, Video};
 use crate::nec::{Added, Nec, NecChips, Port};
 
 /// Games with more ROM than this have a GSU-2 here, and others a GSU-1. The header does not say which
@@ -24,6 +33,10 @@ const GSU_1_ROM: usize = 0x10_0000;
 
 /// A DSP-1 in a LoROM cartridge with more ROM than this is connected in another way.
 const DSP_1_LOROM: usize = 0x10_0000;
+
+/// How far ahead a Super FX runs at most, in clocks. Looking further saves nothing more, and needs more
+/// memory for what could be undone.
+const FARTHEST: u64 = 2000;
 
 /// How a chip of NEC's kind is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,11 +84,33 @@ impl Wires {
     }
 }
 
+/// What a page of 8 KB has while the chip leaves that memory to the main processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direct {
+    /// The cartridge's ROM from here on.
+    Rom(u32),
+    /// Its RAM.
+    Ram(u32),
+}
+
+/// The memory that the chip leaves to the main processor. Reading it changes nothing in the chip, and
+/// neither does writing it. Only what a chip is asked ([`Chip::is_plain`] says what is not) can change this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Left {
+    /// Whether [`Direct::Rom`] counts now.
+    pub rom: bool,
+    /// Whether [`Direct::Ram`] counts now.
+    pub ram: bool,
+    /// The registers that [`Chip::direct`] depends on.
+    pub banks: [u8; 4],
+}
+
 /// A cartridge's chip. Its state is the crate's own section.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Chip {
     Cx4(Box<Cx4>),
-    SuperFx(Box<Gsu>, Model),
+    /// It can have run ahead of the main processor. That is no part of its state.
+    SuperFx(Box<Gsu>, Model, Box<Ahead>),
     Sa1(Box<Sa1>),
     /// Our own DSP-1, when no other crate has one.
     Dsp1(Box<Dsp1>, Wiring),
@@ -92,7 +127,12 @@ impl Stateful for Chip {
     fn state(&mut self, io: &mut StateIo) {
         match self {
             Self::Cx4(chip) => chip.state(io),
-            Self::SuperFx(gsu, _) => gsu.state(io),
+            Self::SuperFx(gsu, _, ahead) => {
+                gsu.state(io);
+                if io.loading() {
+                    ahead.forget(0);
+                }
+            }
             Self::Sa1(sa1) => sa1.state(io),
             Self::Dsp1(dsp, _) => dsp.state(io),
             Self::Nec(chip, _) => chip.state(io),
@@ -180,7 +220,7 @@ impl Chip {
     pub(crate) fn fits(&self, clock: u64) -> bool {
         match self {
             Self::Cx4(chip) => chip.fits(clock),
-            Self::SuperFx(gsu, _) => gsu.fits(clock),
+            Self::SuperFx(gsu, ..) => gsu.fits(clock),
             Self::Sa1(sa1) => sa1.time() == clock,
             Self::Dsp1(dsp, _) => dsp.fits(clock),
             Self::Nec(chip, _) => chip.0.fits(clock),
@@ -210,7 +250,7 @@ impl Chip {
             }))),
             ChipKind::SuperFx => {
                 let model = if rom_size > GSU_1_ROM { Model::Gsu2 } else { Model::Gsu1 };
-                Self::SuperFx(Box::new(Gsu::new(model)), model)
+                Self::SuperFx(Box::new(Gsu::new(model)), model, Box::default())
             }
             ChipKind::Sa1 => Self::Sa1(Box::new(Sa1::new(match video {
                 Video::Ntsc => snes_sa1::Region::Ntsc,
@@ -255,7 +295,7 @@ impl Chip {
                 0x40..=0x7D | 0xC0..=0xFF => true,
                 _ => false,
             },
-            Self::SuperFx(_, model) => {
+            Self::SuperFx(_, model, _) => {
                 matches!(model.place(address), Place::Rom(_) | Place::Ram(_))
             }
             // A window of the RAM, the RAM, and the ROM in its blocks.
@@ -275,6 +315,56 @@ impl Chip {
                 chip.place(address),
                 snes_spc7110::Place::Registers | snes_spc7110::Place::Nothing
             ),
+        }
+    }
+
+    /// The memory that it leaves to the main processor now. It can leave less than it could, and never
+    /// more.
+    pub(crate) fn left(&self) -> Left {
+        let all = Left { rom: true, ram: true, banks: [0; 4] };
+        match self {
+            Self::Cx4(chip) => Left { rom: chip.is_quiet(), ram: false, ..all },
+            Self::SuperFx(gsu, ..) => Left { rom: !gsu.has_rom(), ram: !gsu.has_ram(), ..all },
+            Self::Sa1(sa1) => Left { ram: false, banks: sa1.rom_blocks(), ..all },
+            Self::Sdd1(chip) => Left { banks: chip.banks(), ..all },
+            Self::Spc7110(chip) => {
+                let [first, second, third] = chip.banks();
+                Left { ram: chip.has_ram(), banks: [first, second, third, 0], ..all }
+            }
+            Self::Dsp1(..) | Self::Nec(..) | Self::Obc1(_) | Self::Srtc(_) => Left::default(),
+        }
+    }
+
+    /// What is in the page of an address that the chip answers for, while it leaves it to the main processor
+    /// ([`Chip::left`]). `None` is that the chip always has to be asked.
+    pub(crate) fn direct(&self, address: u32, rom: usize, ram: usize) -> Option<Direct> {
+        const PAGE: usize = 1 << PAGE_BITS;
+        // Then no page has an end of the memory within it.
+        let in_rom = |at: Option<usize>| {
+            at.filter(|_| rom.is_multiple_of(PAGE)).map(|at| Direct::Rom(at as u32))
+        };
+        let in_ram = |at: Option<usize>| {
+            at.filter(|_| ram >= PAGE && ram.is_power_of_two()).map(|at| Direct::Ram(at as u32))
+        };
+        match self {
+            Self::Cx4(_) => in_rom(Cx4::rom_address(address, rom)),
+            Self::SuperFx(_, model, _) => match model.place(address) {
+                Place::Rom(at) => in_rom(mirror(at, rom)),
+                Place::Ram(at) => in_ram(mirror(at, ram)),
+                Place::Registers | Place::Nothing => None,
+            },
+            // The page of the vectors.
+            Self::Sa1(_) if address >> PAGE_BITS == 0xFFFF >> PAGE_BITS => None,
+            Self::Sa1(sa1) => in_rom(sa1.rom_address(address, rom)),
+            Self::Sdd1(chip) => match chip.place(address) {
+                snes_sdd1::Place::Ram(at) => in_ram(snes_sdd1::mirror(at, ram)),
+                _ => in_rom(chip.rom_address(address, rom)),
+            },
+            Self::Spc7110(chip) => match chip.place(address) {
+                snes_spc7110::Place::Ram(at) => in_ram(snes_spc7110::mirror(at, ram)),
+                _ => in_rom(chip.rom_address(address, rom)),
+            },
+            Self::Dsp1(..) | Self::Nec(..) | Self::Obc1(_) | Self::Srtc(_) => None,
         }
     }
 
@@ -316,28 +406,59 @@ impl Chip {
             Self::Spc7110(chip) => chip.place(address.into()) == snes_spc7110::Place::Registers,
             // Its registers and its own RAM.
             Self::Sa1(_) => matches!(address, 0x2200..0x2400 | 0x3000..0x3800),
-            Self::SuperFx(_, model) => model.place(address.into()) == Place::Registers,
+            Self::SuperFx(_, model, _) => model.place(address.into()) == Place::Registers,
         }
     }
 
-    /// Whether using an address leaves the chip as it is. Then its interrupt and its time do not
-    /// have to be looked at.
+    /// Whether using an address leaves the chip as it is. Then its interrupt, its time and what it
+    /// leaves to the main processor do not have to be looked at.
     pub(crate) fn is_plain(&self, address: u32) -> bool {
         match self {
             Self::Cx4(chip) => chip.is_quiet() && address & 0x8000 != 0,
-            Self::SuperFx(gsu, model) => match model.place(address) {
+            Self::SuperFx(gsu, model, _) => match model.place(address) {
                 Place::Rom(_) => !gsu.has_rom(),
                 Place::Ram(_) => !gsu.has_ram(),
                 Place::Registers | Place::Nothing => false,
             },
             Self::Sa1(_) => Self::is_sa1_rom(address),
+            // These have no interrupt either, but their registers have banks.
+            Self::Sdd1(chip) => chip.place(address) != snes_sdd1::Place::Registers,
+            Self::Spc7110(chip) => chip.place(address) != snes_spc7110::Place::Registers,
             // They have no interrupt.
-            Self::Dsp1(..)
-            | Self::Nec(..)
-            | Self::Sdd1(_)
-            | Self::Spc7110(_)
-            | Self::Obc1(_)
-            | Self::Srtc(_) => true,
+            Self::Dsp1(..) | Self::Nec(..) | Self::Obc1(_) | Self::Srtc(_) => true,
+        }
+    }
+
+    /// Whether reading at a time leaves the chip as it is, at any address.
+    pub(crate) fn waits(&self, clock: u64) -> bool {
+        match self {
+            Self::Sa1(sa1) => sa1.waits(clock),
+            _ => false,
+        }
+    }
+
+    /// Something else changes the cartridge's RAM. Its next event can be earlier then.
+    pub(crate) fn forget(&mut self) {
+        if let Self::Sa1(sa1) = self {
+            sa1.forget();
+        }
+    }
+
+    /// Whether an address is ROM that the main processor can read without changing anything, and that stays
+    /// the same until it or DMA writes to the chip. It can say no for one that is.
+    pub(crate) fn is_still(&self, address: u32, rom: &[u8], ram: &[u8]) -> bool {
+        match self {
+            Self::Cx4(chip) => self.is_plain(address) && chip.peek(address, rom, ram).is_some(),
+            Self::SuperFx(_, model, _) => {
+                matches!(model.place(address), Place::Rom(_)) && self.is_plain(address)
+            }
+            Self::Sa1(sa1) => {
+                Self::is_sa1_rom(address) && sa1.rom_address(address, rom.len()).is_some()
+            }
+            Self::Sdd1(chip) => chip.rom_address(address, rom.len()).is_some(),
+            Self::Spc7110(chip) => chip.rom_address(address, rom.len()).is_some(),
+            // Their addresses here have no ROM.
+            Self::Dsp1(..) | Self::Nec(..) | Self::Obc1(_) | Self::Srtc(_) => false,
         }
     }
 
@@ -351,12 +472,15 @@ impl Chip {
     ) -> Option<u8> {
         match self {
             Self::Cx4(chip) => chip.read(address, clock, rom, ram),
-            Self::SuperFx(gsu, model) => match model.place(address) {
+            Self::SuperFx(gsu, model, ahead) => match model.place(address) {
                 Place::Nothing => None,
-                Place::Registers => gsu.read(address, clock, rom, ram),
+                Place::Registers => ahead.status(gsu, address, clock).or_else(|| {
+                    ahead.settle(gsu, clock, rom, ram);
+                    gsu.read(address, clock, rom, ram)
+                }),
                 Place::Rom(at) => {
                     if gsu.has_rom() {
-                        gsu.run_to(clock, rom, ram);
+                        ahead.reach(gsu, clock, rom, ram);
                     }
                     if gsu.has_rom() {
                         Some(vector(address))
@@ -366,13 +490,14 @@ impl Chip {
                 }
                 Place::Ram(at) => {
                     if gsu.has_ram() {
-                        gsu.run_to(clock, rom, ram);
+                        ahead.reach(gsu, clock, rom, ram);
                     }
                     // It is open bus while the GSU has it. No document says so: it is a guess.
                     let at = mirror(at, ram.len()).filter(|_| !gsu.has_ram());
                     at.map(|at| ram[at])
                 }
             },
+            Self::Sa1(sa1) if sa1.waits(clock) => sa1.peek(address, rom, ram),
             // Only its blocks matter for the ROM, and only the main processor changes them.
             Self::Sa1(sa1) if Self::is_sa1_rom(address) => {
                 sa1.rom_address(address, rom.len()).map(|at| rom[at])
@@ -413,11 +538,14 @@ impl Chip {
     ) {
         match self {
             Self::Cx4(chip) => chip.write(address, value, clock, rom, ram),
-            Self::SuperFx(gsu, model) => match model.place(address) {
-                Place::Registers => gsu.write(address, value, clock, rom, ram),
+            Self::SuperFx(gsu, model, ahead) => match model.place(address) {
+                Place::Registers => {
+                    ahead.settle(gsu, clock, rom, ram);
+                    gsu.write(address, value, clock, rom, ram);
+                }
                 Place::Ram(at) => {
                     if gsu.has_ram() {
-                        gsu.run_to(clock, rom, ram);
+                        ahead.reach(gsu, clock, rom, ram);
                     }
                     if let Some(at) = mirror(at, ram.len()).filter(|_| !gsu.has_ram()) {
                         ram[at] = value;
@@ -447,11 +575,22 @@ impl Chip {
         }
     }
 
-    /// Runs up to a time.
+    /// Does what its next event is for, when it has come. After this, only its interrupt, its next event and
+    /// [`Chip::left`] can be used without one of the other calls. It can be ahead.
+    pub(crate) fn run_event(&mut self, clock: u64, rom: &[u8], ram: &mut [u8]) {
+        match self {
+            Self::SuperFx(gsu, _, ahead) => {
+                ahead.look(gsu, clock, clock + FARTHEST, rom, ram);
+            }
+            _ => self.run_to(clock, rom, ram),
+        }
+    }
+
+    /// Runs exactly to a time. If it was ahead, it goes back.
     pub(crate) fn run_to(&mut self, clock: u64, rom: &[u8], ram: &mut [u8]) {
         match self {
             Self::Cx4(chip) => chip.run_to(clock, rom, ram),
-            Self::SuperFx(gsu, _) => gsu.run_to(clock, rom, ram),
+            Self::SuperFx(gsu, _, ahead) => ahead.settle(gsu, clock, rom, ram),
             Self::Sa1(sa1) => sa1.run_to(clock, rom, ram),
             Self::Dsp1(dsp, _) => dsp.run_to(clock),
             Self::Nec(chip, _) => chip.0.run_to(clock),
@@ -465,7 +604,10 @@ impl Chip {
     pub(crate) fn reset(&mut self, clock: u64) {
         match self {
             Self::Cx4(chip) => chip.reset(clock),
-            Self::SuperFx(gsu, _) => gsu.reset(clock),
+            Self::SuperFx(gsu, _, ahead) => {
+                gsu.reset(clock);
+                ahead.forget(clock);
+            }
             Self::Sa1(sa1) => sa1.reset(clock),
             Self::Dsp1(dsp, _) => dsp.reset(clock),
             Self::Nec(chip, _) => chip.0.reset(clock),
@@ -480,7 +622,7 @@ impl Chip {
     pub(crate) fn irq(&self) -> bool {
         match self {
             Self::Cx4(chip) => chip.irq(),
-            Self::SuperFx(gsu, _) => gsu.irq(),
+            Self::SuperFx(gsu, ..) => gsu.irq(),
             Self::Sa1(sa1) => sa1.irq(),
             Self::Dsp1(..)
             | Self::Nec(..)
@@ -495,7 +637,7 @@ impl Chip {
     pub(crate) fn next_event(&self) -> Option<u64> {
         match self {
             Self::Cx4(chip) => chip.next_event(),
-            Self::SuperFx(gsu, _) => gsu.next_event(),
+            Self::SuperFx(gsu, ..) => gsu.next_event(),
             Self::Sa1(sa1) => sa1.next_event(),
             Self::Dsp1(..)
             | Self::Nec(..)

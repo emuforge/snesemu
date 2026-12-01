@@ -20,7 +20,8 @@ hardware](hw/README.md) say what each part does.
 
 `apps/snesemu` joins the core to [forge](https://github.com/emuforge/forge)'s app, which has the window, the
 menu, the sound device and the gamepads. It also gives the core the player's time, for cartridges with a
-clock. `apps/snesemu-lab` runs the core without a window, with forge's lab. No crate in `crates/` has `unsafe`,
+clock. `apps/snesemu-lab` runs the core without a window, with forge's lab. `apps/snesemu-dev` is for developers: it times the core, and
+compares builds frame by frame ([Development](development.md#after-a-change-for-speed)). No crate in `crates/` has `unsafe`,
 and none of them uses threads, files, the computer's clock or random numbers (but tests can read files). **No other crate knows of the core.** They know
 the console only as a bus, a time or a place in the picture, so each one can be tested alone. Only the SA-1's
 uses another one, for its 65C816.
@@ -177,7 +178,7 @@ other at the right time:
 |---|---|---|
 | Main processor and picture | `$2100` to `$213F`. The V-blank NMI comes from the bus, which asks the picture chips how long lines and frames are | they catch up, as far as [the access needs it](hw/picture.md#when-it-is-drawn) |
 | Main processor and sound processor | four ports: `$2140` to `$2143` on one side, and `$F4` to `$F7` on the other. **Each direction has its own four bytes,** and there is no interrupt | the sound side runs up to the clock of the access, and never past it |
-| Sound processor and S-DSP | 64 KB of shared memory, and `$F2` and `$F3` | **they run in step.** In each cycle, the S-DSP does its step first, and then the processor does its access |
+| Sound processor and S-DSP | 64 KB of shared memory, and `$F2` and `$F3` | **it is as if they ran in step:** in each cycle, the S-DSP does its step first, and then the processor does its access. The S-DSP really does its steps later, but before anything that could tell ([below](#what-is-left-behind)) |
 | Sound processor and timers | `$F0`, `$F1` and `$FA` to `$FF` | they are worked out at each use, from the time since the last one |
 | Main processor and DMA | `$420B`, `$420C` and `$4300` to `$437F`. DMA stops the processor | it runs in the processor's place, in the same time |
 | DMA and everything on the B-bus | `$2100` to `$21FF`, one byte in 8 clocks: the picture, the sound ports, and main memory through `$2180` | each byte is an access at its own clock, as the processor's are |
@@ -206,6 +207,7 @@ out:
 |---|---|---|
 | Both picture chips | a register that could show the difference is read, one that changes the picture or the objects is written, or the frame ends | the frame's lines and the NMI come from the bus. The flags for too many objects, the address of the object memory, the product while mode 7 draws, and the field are the only things that change by themselves. Reading one of them brings that far enough |
 | The sound side | one of its ports is used, or the frame ends | four bytes are all that both sides share, and nothing in it can interrupt the main processor |
+| The S-DSP, behind the sound processor | one of the registers that it changes is read, a write to a register could do something, memory that it could use is changed, its echo's memory is used, or the frame ends | it says for some time ahead which memory that could be. That can be too much, and never too little |
 | Its three timers | one is read or changed | only the time, and what was written to them, decides what they count |
 | The multiplier and the divider | their result is read | they know the cycle in which they were started |
 | A Cx4, a Super FX or an SA-1 | the main processor or DMA uses something that it could have changed, the time comes at which it could interrupt, or the frame ends | all that it can do to the main processor goes through these. It says itself when it could next change its interrupt |
@@ -213,8 +215,9 @@ out:
 
 **Being behind has to be the same as running step by step.** Tests compare both with random accesses, for the
 picture, the sound side, the timers, the S-DSP, the Cx4, the Super FX, the SA-1, the DSP-1 and the clocks.
-`Console::set_exact` draws the picture dot by dot, with code of its own. In 22,500 frames of 15 games, it gave
-the same pictures, sound and main memory, and the same state of the main processor.
+`Console::set_exact` draws the picture dot by dot, with code of its own. It also runs the sound side cycle by cycle, with
+the S-DSP in step, and each step of the main processor. Cartridges' chips have no such switch. [What was compared](performance.md#what-was-checked) in games is on
+the page about performance.
 
 ## How a chip in a cartridge is joined
 
@@ -234,7 +237,9 @@ The core does the rest, in `chip.rs` and `bus.rs`:
 1. **The kind of cartridge in [the header](hw/cartridges.md#chips) says which chip it is.** No list of games
    does.
 2. **Its addresses become the chip's.** The table of what is at each address has pages of 8 KB, and those that
-   the chip answers for go to it. This never changes while a game runs. Its registers between the console's own (`$2200` to `$3FFF`) are found one
+   the chip answers for go to it. **Where a page is the cartridge's ROM or RAM, it is used directly while the chip
+   leaves that memory to the main processor.** With a chip that has banks, the core finds such a page again
+   after they have changed, when it is next read. Its registers between the console's own (`$2200` to `$3FFF`) are found one
    by one, as these pages have both. So are those from `$4380` on, as the S-DD1 and the SPC7110
    have them. **The rest depends on whether the chip has all of the cartridge behind it:**
    - **The Cx4, the Super FX, the SA-1, the S-DD1 and the SPC7110 have.** Where the chip answers nothing, there is
@@ -243,7 +248,8 @@ The core does the rest, in `chip.rs` and `bus.rs`:
    - **The DSP-1, the OBC1 and the S-RTC have not.** The cartridge's own map counts for everything else. With an
      OBC1, the map does not show the RAM, as the chip gives it at another place.
 3. **Its next event is one of the bus's events.** When it comes, the chip runs up to then, and says when the
-   next one could be. The core looks at the interrupt and the next event again after each access that could
+   next one could be. A Super FX then runs ahead, at most 2,000 clocks, so that its next event is later
+   ([how](hw/super-fx.md#when-it-runs)). The core looks at the interrupt and the next event again after each access that could
    have changed them.
 4. **Its interrupt and the console's own IRQ share one line.** [TIMEUP](hw/cpu.md#the-irq-timer) shows only the
    console's, and reading it clears only that.
@@ -285,48 +291,35 @@ it. With this crate, whoever wants the chips has to name it.
 What [nesemu](https://github.com/emuforge/nesemu/blob/main/docs/performance.md) and
 [mdemu](https://github.com/emuforge/mdemu/blob/main/docs/performance.md) found was part of the design from the
 start: **not doing work saves the most, and making each step a little cheaper mostly does not help.** The
-exact way came first, and it stays. Each shortcut has a test that compares it with the exact way. No speed was
-measured for this page.
-
-**This is built, and the core uses it:**
+exact way came first, and it stays. Tests compare the shortcuts with the exact way.
+**[Performance](performance.md) explains each one,** why it changes nothing, what was measured, and what did not help. In short:
 
 - **One time to compare with.** A cycle compares the clock with the time of whatever is due next, and looks at
   nothing else. Each part says when it could next be seen. A time that is too early only costs time. **It is
   never too late,** and whatever could bring it forward makes the core find it again.
 - **A table of pages.** Each 8 KB of addresses has an entry that says what is there, and another for how long
-  an access takes. Only registers and chips go through code of their own.
+  an access takes. Only registers, and memory that a chip keeps for itself, go through code of their own.
 - **The picture catches up in one go,** over as many lines as there are, and a line is drawn as a whole where
-  nothing changes in it. The objects of all lines, the windows and the colours with their brightness are kept
-  until what they were made from changes. Writing the same value again to most registers, or the same data to
-  memory, makes nothing catch up.
-- **The sound side catches up in one go** too, but with each of its cycles one after the other.
+  nothing changes in it. Objects, tiles, windows and colours are kept until what they were made from changes. **A line that
+  is as it was in the last picture is not drawn again.** Writing the same value again to most registers, or the same
+  data to memory, makes nothing catch up.
+- **The sound side catches up in one go,** with whole instructions, and the S-DSP makes many samples at once.
+- **Waits are passed:** those of the main processor, the sound processor and the SA-1. The times at which they could end are
+  found, and nothing is run until then.
 - **The timers, the multiplier and the divider are worked out** when they are used. They do not count in each
   cycle.
 - **Chips that run by themselves are left alone** until they could interrupt, or until something that they could have changed is
-  used. A Super FX that is stopped and a Cx4 that is quiet cost nothing, and so does an SA-1 that is stopped.
-  When the SA-1 waits for an interrupt, that time passes at once.
+  used. A Super FX runs ahead, and goes back when something could tell.
 - **Nothing is allocated while a game runs.**
 
-**This is in a part, with its tests, but the core does not use it:**
-
-- **The S-DSP can fall behind the sound processor.** It does many samples in one call, and says which pages of
-  memory it could use until then. In the core, it does one step in each cycle.
-- **Frames without a picture or sound.** Both the picture chips and the S-DSP can leave out what can only be
-  seen or heard, and all that a game can see stays the same.
-- **The Super FX can run ahead,** and take that back when somebody looks. Its crate has two measurements of
-  one made-up program. It was faster where nobody looks, and slower where a status register is read every 30
-  clocks. No game was measured.
-- **When a timer's output next changes,** which is for passing waits. Only its test has this.
+**Frames without a picture or sound** are in the picture chips and the S-DSP, with their tests, but the core does not use
+them. Both can leave out what can only be seen or heard, and all that a game can see stays the same.
 
 **This is not built:**
 
-- **Passing waits** of the main processor (for V-blank, a flag or an interrupt), of the sound processor (for a
-  port or a timer), and of chips' programs that ask for something again and again. When a program goes back
-  with the same registers and memory, and nothing that it read can have changed, it will do the same until the
-  next event. `crates/snes-65816/src/lib.rs` says how to find such a loop. Both processors have all of their
-  state in fields that can be compared, as this needs.
-- **Reading several bytes of an instruction at once.**
-- **Drawing lines only once** when nothing in them changed since the last frame.
+- **Waits for a register:** the main processor's for V-blank and for a chip or the sound processor, and all of the Super FX's.
+- **Reading all of an instruction's bytes at once.** Two bytes of it are read together. More was slower
+  ([why](performance.md#what-was-tried-and-is-not-here)).
 
 ## State
 

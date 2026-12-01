@@ -84,9 +84,9 @@ controls, Wayland, and most of the settings.
 
 ## Speed
 
-Nothing was measured on its own yet. None of the shortcuts for waits in
-[Architecture](architecture.md#doing-nothing) is built, and the S-DSP keeps up with the sound
-processor in each cycle.
+[Performance](performance.md) says what is done, what was measured and checked, and what did not help. The frames of
+parts of 295 games were the same as in the build from before this work. **Whole games were not compared,** and nobody has listened to the new sound.
+Frames without a picture or sound are not used by the core yet.
 
 ## Commandments not kept yet
 

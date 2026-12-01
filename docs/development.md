@@ -75,6 +75,35 @@ there. There is none yet.
 what each one did. It starts each one with an empty save. So the games with an [SPC7110](hw/spc7110.md#the-games-own-test) show their chip's test there,
 and not the game.
 
+## After a change for speed
+
+A change for speed may not change anything that games do.
+[The playbook](https://github.com/emuforge/harness/blob/main/guides/playbooks/optimize.md) says how to find
+and check one, and [Performance](performance.md) what was done and what did not help. `snesemu-dev` (`apps/snesemu-dev`) runs
+the core without a window. Forge's [`tools/builds.py`](https://github.com/emuforge/forge/blob/main/tools/builds.py)
+compares two builds of it frame by frame, or times them. Without arguments, `snesemu-dev` says what it can do.
+
+```
+cargo build --release -p snesemu-dev        # the old commit: keep a copy as OLD
+cargo build --release -p snesemu-dev        # the new one: keep a copy as NEW
+
+../forge/tools/builds.py cases games.json --games GAMES --end .zip -- --plays 3600
+../forge/tools/builds.py compare OLD NEW games.json --out results.jsonl
+../forge/tools/builds.py reload NEW games.json
+../forge/tools/builds.py times OLD NEW games.json --quiet
+```
+
+- **Use a few games of each kind:** LoROM and HiROM, PAL, mode 7, and each of the chips. Each case is in the JSON with its own
+  options. Run some without buttons too (`--idle`), as buttons skip intros.
+- **Look at pictures of what is timed** (`snesemu-dev shot`). The buttons paused many games, and `--start 2420-2426`
+  ended that. A game in its menu or pause says little.
+- **Count instructions and cycles too.** On a computer that does other things, the same build took up to twice as long
+  from one run to the next. On Linux, `perf stat -e instructions:u,cycles:u PROGRAM run GAME ...` counts both. Instructions hardly
+  change from run to run.
+- **`--exact` runs the slow code,** so `verify` with and without it can be compared too.
+- The core always makes its picture and sound, so there is no `core` command or `--headless`.
+- Keep the lists and results outside of every repository, as they have names of your games in them.
+
 ## After a change to a part
 
 - **Savestates are part of each part.** When something new is kept, add it to the part's `state`. Tests of the layouts
@@ -83,8 +112,9 @@ and not the game.
   a new chip needs one there.
 - **The exact way and the fast way have to agree.** These tests compare them: `crates/snes-ppu/tests/same.rs`,
   `crates/snes-dsp/src/tests.rs`, `tests/same.rs` in the Cx4 and the Super FX, `src/tests.rs` in the SA-1, and
-  the tests in `sound.rs` and `sound/timer.rs` of the core. To see both in a game, `Console::set_exact` turns
-  on the exact picture.
+  the tests in `sound.rs`, `sound/timer.rs`, `bus/tests.rs` and `console/tests/waits.rs` of the core. `tests/whole.rs` of the sound
+  processor compares whole instructions with their cycles. To see both in a game, `Console::set_exact` turns
+  on the exact picture, the sound side's cycles, and each step of the main processor. It does not change cartridges' chips.
 - **A clock gets its time from outside.** Tests and tools use `Settings::time`. With the same time, all is the same again.
 - **The times of the bus and DMA** are in `crates/snesemu-core/src/bus/tests.rs`. They come from documents. If
   one fails, look in the document before changing the number.

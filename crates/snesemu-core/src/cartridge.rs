@@ -311,6 +311,12 @@ impl Cartridge {
         self.rom.get(at as usize).copied()
     }
 
+    /// Two bytes of the ROM.
+    #[inline(always)]
+    pub(crate) fn rom_word(&self, at: u32) -> Option<[u8; 2]> {
+        self.rom.get(at as usize..)?.first_chunk().copied()
+    }
+
     /// A byte of the save memory, which repeats.
     #[inline(always)]
     pub(crate) fn ram(&self, at: u32) -> u8 {

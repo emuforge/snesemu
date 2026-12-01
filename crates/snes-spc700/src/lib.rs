@@ -8,6 +8,7 @@
 //! An instruction has up to three [`Stage`]s: its opcode is fetched, its [`Addressing`] finds an
 //! address, and its [`Access`] does the rest. [`Spc700::step`] counts the cycles in a stage.
 //! The table in [`decode`] says which addressing and access each opcode has.
+//! [`Spc700::instruction`] does a whole instruction, with the same code and the same calls to the bus.
 //!
 //! This is the processor alone. The timers, the ports, the control registers and the memory are
 //! behind the bus.
@@ -40,6 +41,7 @@ mod address;
 mod alu;
 pub mod decode;
 mod state;
+mod whole;
 
 pub use decode::{Access, Addressing};
 
@@ -171,7 +173,7 @@ impl Spc700 {
                 };
             }
             Stage::Address => {
-                if self.address_cycle(bus) {
+                if self.address_cycle(bus, decode::TABLE[self.opcode as usize].0) {
                     self.stage = Stage::Access;
                     self.step = 0;
                 } else {
@@ -179,7 +181,7 @@ impl Spc700 {
                 }
             }
             Stage::Access => {
-                if self.access_cycle(bus) {
+                if self.access_cycle(bus, decode::TABLE[self.opcode as usize].1) {
                     self.stage = Stage::Fetch;
                     self.step = 0;
                 } else {

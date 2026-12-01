@@ -7,6 +7,11 @@ use crate::memory::{Log, Memory};
 const ROOM: usize = 1024;
 /// The most bytes that one instruction writes: 8 planes.
 const MOST: usize = 8;
+/// How many instructions it can look ahead while it keeps SFR for each.
+const STEPS: usize = 1024;
+/// It keeps SFR until it has looked ahead this often without a read of it. **A guess:** other values were
+/// not timed.
+const WATCHED: u8 = 2;
 /// It does not look less far than this, in clocks. **A guess:** other values were not timed.
 const SHORTEST: u64 = 64;
 
@@ -17,22 +22,23 @@ const SHORTEST: u64 = 64;
 /// it can run ahead, and if nothing happens until then, that was its normal work. If something
 /// does, [`Ahead::settle`] puts back the GSU and the RAM, and runs them to the exact time.
 ///
+/// **Programs that wait for the GSU read SFR's low byte again and again.** After the first of these reads,
+/// it is kept for each instruction, so [`Ahead::status`] has it for any time, and undoes nothing. In a
+/// game that hardly reads it, keeping it took 8% of all time, so it is only kept while it is read.
+///
 /// **It looks as far ahead as it has been since it was last disturbed,** and not at all below 64
 /// clocks. So what is undone is never much more than what was needed.
-///
-/// **`examples/speed.rs` was run twice, with one program of arithmetic.** For a GSU that is not
-/// disturbed, this took 0% and 5% more time than one call for everything, and
-/// [`Gsu::next_event`] alone took 35% and 33% more. **With SFR read every 30 clocks, this was
-/// 24% and 40% slower than [`Gsu::next_event`] alone.** Games were not measured, so count how
-/// often they read SFR before using this.
 ///
 /// # How it is used
 ///
 /// - [`Ahead::look`] instead of [`Gsu::next_event`].
 /// - **[`Ahead::settle`] before anything else uses the GSU or the RAM:** [`Gsu::read`],
-///   [`Gsu::write`], [`Gsu::run_to`], a saved state, a hash, or the main processor's access to
-///   ROM or RAM that the GSU has. [`Gsu::running`], [`Gsu::has_rom`], [`Gsu::has_ram`] and
-///   [`Gsu::irq`] need nothing: they stay right until the time that `look` gave.
+///   [`Gsu::write`], [`Gsu::run_to`], a saved state or a hash. [`Gsu::running`], [`Gsu::has_rom`],
+///   [`Gsu::has_ram`] and [`Gsu::irq`] need nothing: they stay right until the time that `look` gave.
+/// - **[`Ahead::reach`] is enough before the main processor's access to ROM or RAM that the GSU has,**
+///   as it only depends on these. Memory that the GSU does not have needs nothing.
+/// - **[`Ahead::status`] first when the main processor reads a register.** It needs `settle` only if this
+///   gives nothing.
 /// - **[`Ahead::forget`] when the GSU or the RAM was replaced,** as by a reset or a loaded state.
 ///
 /// After [`Ahead::settle`], the GSU and the RAM are the same as without it. So it
@@ -46,26 +52,95 @@ pub struct Ahead {
     /// When it was last disturbed.
     disturbed: u64,
     undo: Undo,
+    /// How many of its steps [`Ahead::status`] knows to be over.
+    over: usize,
+    /// How often it still keeps SFR.
+    watched: u8,
 }
 
-/// What the RAM had before, with the oldest first.
+/// What it has is no part of the GSU's state.
+impl PartialEq for Ahead {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Ahead {}
+
+/// What the RAM and SFR had before, with the oldest first.
 #[derive(Clone, Debug)]
 struct Undo {
     /// An index in the RAM, and the byte that was there in the lowest 8 bits.
     bytes: [u32; ROOM],
     used: usize,
+    /// When it ran ahead.
+    start: u64,
+    /// SFR after each instruction, as [`Undo::add`] packs it.
+    steps: [u64; STEPS],
+    done: usize,
 }
 
-impl Log for &mut Undo {
+/// What [`Ahead::status`] needs to know after an instruction.
+struct Step {
+    /// When it began.
+    began: u64,
+    /// Until when the ROM buffer reads, or that it waits for the ROM.
+    ready: u64,
+    waits: bool,
+    flags: u8,
+}
+
+impl Undo {
+    /// Where the parts are: the flags are at the bottom, where SFR has them.
+    const WAITS: u64 = 1;
+    const READY: u32 = 8;
+    const BEGAN: u32 = 24;
+    /// No read of the ROM buffer ends later than this after its instruction began.
+    const LATEST: u64 = (1 << (Self::BEGAN - Self::READY)) - 1;
+
+    #[inline]
+    fn add(&mut self, began: u64, gsu: &Gsu) {
+        let ready = gsu.rom_ready.saturating_sub(began);
+        debug_assert!(ready <= Self::LATEST);
+        self.steps[self.done % STEPS] = (began - self.start) << Self::BEGAN
+            | ready << Self::READY
+            | u64::from(gsu.flags())
+            | u64::from(gsu.rom_waiting);
+        self.done += 1;
+    }
+
+    fn step(&self, index: usize) -> Step {
+        let step = self.steps[index];
+        let began = self.start + (step >> Self::BEGAN);
+        Step {
+            began,
+            ready: began + (step >> Self::READY & Self::LATEST),
+            waits: step & Self::WAITS != 0,
+            flags: step as u8 & !(Self::WAITS as u8),
+        }
+    }
+}
+
+/// Keeps what is needed to undo a run, and SFR if `STATUS` says so.
+struct Keeps<'a, const STATUS: bool>(&'a mut Undo);
+
+impl<const STATUS: bool> Log for Keeps<'_, STATUS> {
     #[inline]
     fn note(&mut self, index: usize, old: u8) {
-        self.bytes[self.used] = (index as u32) << 8 | u32::from(old);
-        self.used += 1;
+        self.0.bytes[self.0.used] = (index as u32) << 8 | u32::from(old);
+        self.0.used += 1;
+    }
+
+    #[inline]
+    fn did(&mut self, began: u64, gsu: &Gsu) {
+        if STATUS {
+            self.0.add(began, gsu);
+        }
     }
 
     #[inline]
     fn has_room(&self) -> bool {
-        self.used <= ROOM - MOST
+        self.0.used <= ROOM - MOST && (!STATUS || self.0.done < STEPS)
     }
 }
 
@@ -76,13 +151,15 @@ impl Default for Ahead {
 }
 
 impl Ahead {
-    /// One that has not looked ahead yet. It has about 5 KB, and never needs more.
+    /// One that has not looked ahead yet. It has about 13 KB, and never needs more.
     pub const fn new() -> Self {
         Self {
             start: Gsu::new(crate::Model::Gsu2),
             until: 0,
             disturbed: 0,
-            undo: Undo { bytes: [0; ROOM], used: 0 },
+            undo: Undo { bytes: [0; ROOM], used: 0, start: 0, steps: [0; STEPS], done: 0 },
+            over: 0,
+            watched: 0,
         }
     }
 
@@ -112,9 +189,18 @@ impl Ahead {
         }
 
         self.start.clone_from(gsu);
+        let pace = gsu.pace();
         // STOP is not ended here. So nothing that the main processor can see without
         // `settle` changes.
-        gsu.run(end, &mut Memory { rom, ram, pace: gsu.pace(), log: &mut self.undo });
+        if self.watched == 0 {
+            gsu.run(end, &mut Memory { rom, ram, pace, log: Keeps::<false>(&mut self.undo) });
+        } else {
+            self.watched -= 1;
+            // What SFR has before the first instruction. It counts as one that is over.
+            self.undo.start = clock.min(gsu.clock);
+            self.undo.add(self.undo.start, gsu);
+            gsu.run(end, &mut Memory { rom, ram, pace, log: Keeps::<true>(&mut self.undo) });
+        }
         // This is where `run` ended. It ends early for STOP and when the log is full.
         // Until STOP ends, or the next instruction starts, nothing is done.
         self.until = gsu.clock.min(end);
@@ -134,6 +220,36 @@ impl Ahead {
         gsu.run_to(clock, rom, ram);
     }
 
+    /// Runs the GSU to `clock` if it has not got there yet. After this, [`Gsu::running`],
+    /// [`Gsu::has_rom`], [`Gsu::has_ram`] and [`Gsu::irq`] are as they are at that time. Nothing is undone, and
+    /// it does not count as disturbed.
+    pub fn reach(&mut self, gsu: &mut Gsu, clock: u64, rom: &[u8], ram: &mut [u8]) {
+        if clock >= self.until {
+            self.keep();
+            gsu.run_to(clock, rom, ram);
+        }
+    }
+
+    /// What [`Gsu::read`] gives at `clock`, after [`Ahead::settle`] to that time. But this undoes nothing,
+    /// and does not count as disturbed. It only has SFR's low byte, while it is ahead and has kept
+    /// it. `None` is that it does not have it. This also tells it what the main processor reads.
+    pub fn status(&mut self, gsu: &Gsu, address: u32, clock: u64) -> Option<u8> {
+        if !gsu.is_status(address) {
+            return None;
+        }
+        self.watched = WATCHED;
+        if clock >= self.until || self.undo.done == 0 {
+            return None;
+        }
+        // An instruction is done when it starts, if that is before this time.
+        while self.over + 1 < self.undo.done && self.undo.step(self.over + 1).began < clock {
+            self.over += 1;
+        }
+        let Step { ready, waits, flags, .. } = self.undo.step(self.over);
+        // It runs, as it cannot stop before `until`.
+        Some(flags | 0x20 | u8::from(waits || ready > clock) << 6)
+    }
+
     /// Forgets what it did, without undoing it: the GSU or the RAM was replaced at this time.
     pub fn forget(&mut self, clock: u64) {
         self.keep();
@@ -143,6 +259,6 @@ impl Ahead {
     /// What it ran ahead is not ahead any more.
     fn keep(&mut self) {
         self.until = 0;
-        self.undo.used = 0;
+        (self.undo.used, self.undo.done, self.over) = (0, 0, 0);
     }
 }

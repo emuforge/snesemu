@@ -47,7 +47,8 @@
 //!   reads [`vector`] at all ROM addresses. **When it has the RAM** ([`Gsu::has_ram`]),
 //!   the main processor's writes are ignored and its reads are open bus. That is a
 //!   guess, as no document that this rests on says what happens. While either is true, call
-//!   [`Gsu::run_to`] before each access to that memory, as STOP gives both back.
+//!   [`Gsu::run_to`] before each access to that memory, as STOP gives both back. **With [`Ahead`], it
+//!   has calls of its own for all of this.**
 //! - **The interrupt** is a level, [`Gsu::irq`]. [`Gsu::next_event`] gives the first time at
 //!   which it can go up by itself. That is exact when STOP is running. Otherwise it is only a
 //!   few clocks ahead, as any instruction can be followed by STOP. [`Ahead`] looks much

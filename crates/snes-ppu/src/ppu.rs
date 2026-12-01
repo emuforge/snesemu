@@ -11,6 +11,7 @@ use crate::objects::{Lines, ObjectLine, Search};
 use crate::picture::{Buffer, Picture, Place};
 use crate::registers::{Latches, Registers};
 use crate::scene::Scene;
+use crate::unchanged::Unchanged;
 
 /// The version that STAT77 has. SNESdev Wiki, "Version differences" knows no other.
 const PPU1_VERSION: u8 = 1;
@@ -209,9 +210,10 @@ impl Canvas {
 pub struct Ppu {
     hardware: Hardware,
     canvas: Canvas,
-    // Found ahead. All of it remembers what it was made from.
+    // Found ahead. All of it remembers what it was made from, or is told what changes.
     lines: Lines,
     kept: Kept,
+    unchanged: Unchanged,
     // Switches.
     exact: bool,
     /// Whether this frame has a picture.
@@ -248,6 +250,9 @@ impl Stateful for Ppu {
     fn state(&mut self, io: &mut StateIo) {
         io.section(*b"PPU ", 1, |io, _| {
             self.hardware.state(io);
+            if io.loading() {
+                self.forget();
+            }
             if io.loading() && !self.hardware.is_sane() {
                 io.fail("the PPU has values that it cannot have");
                 return;
@@ -325,6 +330,7 @@ impl Ppu {
             },
             lines: Lines::new(),
             kept: Kept::new(),
+            unchanged: Unchanged::new(),
             exact: false,
             draws: true,
             draws_next: true,
@@ -361,6 +367,7 @@ impl Ppu {
     /// For tests: draws dot by dot, looks for objects one by one, and catches up at each
     /// access. The result is the same, and it takes much longer.
     pub fn set_exact(&mut self, on: bool) {
+        self.forget();
         self.exact = on;
     }
 
@@ -370,7 +377,14 @@ impl Ppu {
     pub fn load(&mut self, other: &Ppu) {
         self.hardware.load(&other.hardware);
         self.canvas.load(&other.canvas);
+        self.forget();
         self.draws = other.draws;
+    }
+
+    /// Forgets what was found ahead and does not remember all that it was made from.
+    fn forget(&mut self) {
+        self.kept.vram_changed();
+        self.unchanged.forget_from(1);
     }
 
     // Frames.
@@ -494,6 +508,8 @@ impl Ppu {
                 self.hardware.oam_reload = Some(line);
                 if self.draws {
                     self.canvas.buffer.finish(line - 1, self.hardware.field);
+                    // Rows that were not drawn can be black now.
+                    self.unchanged.forget_from(line);
                 }
             }
             self.begin_line();
@@ -525,6 +541,9 @@ impl Ppu {
         if self.draws {
             if line == 1 {
                 self.canvas.buffer.begin(hardware.regs.interlace());
+                if hardware.regs.interlace() {
+                    self.unchanged.forget_from(1);
+                }
             }
             if shown {
                 let Hardware { search, oam, regs, vram, field, .. } = hardware;
@@ -582,15 +601,24 @@ impl Ppu {
             mosaic_row: mosaic.row,
         };
         let row = *line - 1;
+        let whole = *drawn == 0 && end == WIDTH;
         if self.exact {
             for x in *drawn..end {
                 let (colours, hires) = exact::draw(&scene, x, previous);
                 let count = 1 + usize::from(hires);
                 buffer.put(row, *field, x..x + 1, &colours[..count], hires);
             }
-        } else {
+        } else if !whole
+            || !buffer.is_as_drawn(row, draw::is_hires(regs))
+            || !self.unchanged.is_same(&scene)
+        {
             let colours = draw::draw(&scene, *drawn..end, previous, &mut self.kept);
             buffer.put(row, *field, *drawn..end, &colours.pixels, colours.hires);
+            if whole && !buffer.interlaced() {
+                self.unchanged.drawn(&scene, colours.pages);
+            } else {
+                self.unchanged.forget(&scene);
+            }
         }
         *drawn = end;
         if end == WIDTH {
@@ -664,6 +692,8 @@ impl Ppu {
                 let locked = self.vram_locked(at);
                 if !locked && self.hardware.vram.would_change(reg == 0x19, value) {
                     self.before_pixels_change(at);
+                    self.kept.vram_changed();
+                    self.unchanged.vram_changed(self.hardware.vram.remapped());
                 }
                 self.hardware.vram.write(reg == 0x19, value, locked);
             }
@@ -672,6 +702,7 @@ impl Ppu {
             0x22 => {
                 if self.hardware.cgram.would_change(value) {
                     self.before_pixels_change(at);
+                    self.unchanged.colours_changed();
                 }
                 self.hardware.cgram.write(value);
             }
@@ -884,5 +915,215 @@ impl Ppu {
     /// OAM's 544 bytes.
     pub fn oam(&self) -> &[u8; 544] {
         &self.hardware.oam.bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers that look random, and are the same each time (xorshift).
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: u16) -> u16 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 32) % u64::from(limit)) as u16
+        }
+
+        fn byte(&mut self) -> u8 {
+            self.below(256) as u8
+        }
+    }
+
+    /// The same accesses for a PPU that keeps lines and one that draws each dot.
+    struct Both([Ppu; 2]);
+
+    impl Both {
+        fn write(&mut self, reg: u8, value: u8, at: Beam) {
+            for ppu in &mut self.0 {
+                ppu.write(reg, value, at);
+            }
+        }
+
+        fn write_all(&mut self, reg: u8, values: &[u8], at: Beam) {
+            for &value in values {
+                self.write(reg, value, at);
+            }
+        }
+
+        fn vram(&mut self, random: &mut Random, count: u16, at: Beam) {
+            let display = self.0[0].hardware.regs.inidisp;
+            self.write(0x00, 0x80, at);
+            for _ in 0..count {
+                self.write(0x16, random.byte(), at);
+                self.write(0x17, random.byte(), at);
+                self.write(0x18, random.byte() & random.byte(), at);
+                self.write(0x19, random.byte() & random.byte(), at);
+            }
+            self.write(0x00, display, at);
+        }
+
+        fn object(&mut self, random: &mut Random, number: u8, at: Beam) {
+            self.write_all(0x02, &[number * 2], at);
+            self.write_all(0x03, &[0], at);
+            self.write_all(0x04, &[random.byte(), random.byte()], at);
+            self.write_all(0x04, &[random.byte(), random.byte()], at);
+        }
+
+        /// One change, of anything.
+        fn change(&mut self, random: &mut Random, at: Beam) {
+            match random.below(24) {
+                0..=2 => self.vram(random, 1, at),
+                3..=5 => {
+                    let colour = [random.byte(), random.byte()];
+                    self.write(0x21, random.byte() & 0x1F, at);
+                    self.write_all(0x22, &colour, at);
+                }
+                6..=8 => {
+                    let number = random.byte() & 0x1F;
+                    self.object(random, number, at);
+                }
+                9 => self.write(0x00, [0x80, 0x08, 0x0F, 0x0F][random.below(4) as usize], at),
+                10 => self.write(0x33, random.byte() & 0x4F, at),
+                11 => self.write(0x05, random.byte(), at),
+                _ => {
+                    let reg = 0x06 + random.below(0x2D) as u8;
+                    // Not the memories.
+                    if !matches!(reg, 0x15..=0x19 | 0x21 | 0x22) {
+                        let value = random.byte();
+                        self.write_all(reg, &[value, value & 3], at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rows of the picture, without what follows them.
+    fn rows(ppu: &Ppu) -> Vec<&[u16]> {
+        let Picture { pixels, width, stride, .. } = ppu.picture();
+        pixels.chunks(stride).map(|row| &row[..width]).collect()
+    }
+
+    #[test]
+    fn lines_that_stay_as_they_are_would_be_drawn_the_same() {
+        let mut random = Random(0x1357_9BDF_2468_ACE1);
+        let mut whole = [0; 8];
+        let mut drawn = [0; 8];
+        let (mut interlaced, mut hires, mut overscan) = (0, 0, 0);
+        for run in 0..32 {
+            let mode = run % 8;
+            let region = [Region::Ntsc, Region::Pal][run / 8 % 2];
+            let mut both = Both([Ppu::new(region), Ppu::new(region)]);
+            both.0[1].set_exact(true);
+            // Another one, which has lines of other pictures.
+            let mut spare = Ppu::new(region);
+            // After a state, only the picture is compared, and not what is around it.
+            let mut from_state = false;
+
+            let start = Beam::new(0, 0);
+            both.write(0x15, 0x80, start);
+            both.vram(&mut random, 20_000, start);
+            for number in 0..=255 {
+                let colour = [random.byte(), random.byte()];
+                both.write(0x21, number, start);
+                both.write_all(0x22, &colour, start);
+            }
+            for number in 0..64 {
+                both.object(&mut random, number, start);
+            }
+            for reg in (0x01..0x33).filter(|reg| !matches!(reg, 0x02..=0x06 | 0x15..=0x19)) {
+                let value = random.byte();
+                both.write_all(reg, &[value, value & 3], start);
+            }
+            both.write(0x05, mode as u8 | (random.byte() & 0xF8), start);
+            both.write(0x06, random.byte() & [0, 0xFF][random.below(2) as usize], start);
+            both.write(0x2C, random.byte() | random.byte(), start);
+            both.write(0x33, [0, 0, 1, 4, 8, 0x40][random.below(6) as usize], start);
+            both.write(0x00, 0x0F, start);
+
+            let registers = both.0[0].hardware.regs;
+            for frame in 0..24 {
+                if frame > 0 {
+                    both.0.iter_mut().for_each(Ppu::start_frame);
+                }
+                // Some frames begin with the first registers again.
+                if random.below(4) == 0 {
+                    for ppu in &mut both.0 {
+                        ppu.catch_up(Beam::new(0, 1));
+                        ppu.hardware.regs = registers;
+                    }
+                }
+                // Half of them are between two lines.
+                let mut moments = [(); 4].map(|_| {
+                    let clocks = [1 + random.below(1300), 1200];
+                    (random.below(250), clocks[random.below(2) as usize])
+                });
+                moments.sort_unstable();
+                let changes = random.below(5) as usize;
+                for &(line, clock) in &moments[..changes] {
+                    let at = Beam::new(line, clock);
+                    match random.below(24) {
+                        0 => {
+                            let on = random.below(3) != 0;
+                            both.0.iter_mut().for_each(|ppu| ppu.set_picture(on));
+                        }
+                        1 => {
+                            spare.load(&both.0[0]);
+                            std::mem::swap(&mut spare, &mut both.0[0]);
+                            let draws = both.0[1].draws_next;
+                            both.0[0].set_picture(draws);
+                        }
+                        2 if (1..225).contains(&line) && both.0[0].draws => {
+                            let mut save = StateIo::save();
+                            both.0[0].state(&mut save);
+                            let mut load = StateIo::load(save.into_bytes());
+                            both.0[0].state(&mut load);
+                            assert_eq!(load.failed(), None);
+                            from_state = true;
+                        }
+                        3 => {
+                            // The exact way for a piece, in between.
+                            let ppu = &mut both.0[0];
+                            ppu.set_exact(true);
+                            ppu.catch_up(at);
+                            ppu.set_exact(false);
+                        }
+                        4 if frame % 8 == 0 && line < 200 => {
+                            for ppu in &mut both.0 {
+                                ppu.catch_up(at);
+                                ppu.reset();
+                                ppu.write(0x00, 0x0F, Beam::new(1, 0));
+                            }
+                            break;
+                        }
+                        _ => both.change(&mut random, at),
+                    }
+                }
+
+                let before = both.0[0].unchanged.drawn_lines();
+                let end = Beam::new(region.lines() - 1, 1300);
+                both.0.iter_mut().for_each(|ppu| ppu.catch_up(end));
+                let [kept, exact] = &both.0;
+                assert!(kept.hardware == exact.hardware, "run {run}, frame {frame}");
+                let same = rows(kept) == rows(exact);
+                // Without a picture after a state, there is none to compare.
+                assert!(same || (from_state && !kept.draws), "run {run}, frame {frame}");
+                assert!(from_state || kept == exact, "run {run}, frame {frame}");
+                if changes == 0 && kept.draws && !kept.canvas.buffer.interlaced() {
+                    whole[mode] += 224;
+                    drawn[mode] += kept.unchanged.drawn_lines() - before;
+                }
+                interlaced += usize::from(kept.picture().interlaced);
+                hires += usize::from(kept.picture().width == 2 * WIDTH);
+                overscan += usize::from(kept.picture().height.is_multiple_of(239));
+            }
+        }
+        // In each mode, many lines were not drawn.
+        println!("{drawn:?} of {whole:?}, {interlaced} {hires} {overscan}");
+        assert!(drawn.iter().zip(whole).all(|(&drawn, all)| drawn * 4 < all * 3), "{drawn:?}");
+        assert!(interlaced > 50 && hires > 50 && overscan > 50);
     }
 }

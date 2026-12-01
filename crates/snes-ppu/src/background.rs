@@ -3,10 +3,15 @@
 //! Rules: Super Famicom Development Wiki, "Backgrounds" and "Rendering the Screen", and
 //! SNESdev Wiki, "Backgrounds" and "Offset-per-tile".
 
+use std::ops::Range;
+
 use crate::memory::VRAM_WORDS;
 use crate::priority::MODES;
+use crate::registers::Registers;
 use crate::scene::{EMPTY, MARGIN, Pixels, Scene, Shared, mosaic_across, put_eight};
+use crate::strip::Strips;
 use crate::tiles;
+use crate::unchanged::{ALL_PAGES, Pages};
 
 /// A layer's pixels.
 pub struct Layer {
@@ -22,50 +27,119 @@ impl Layer {
     pub const EMPTY: Layer = Layer { main: EMPTY, sub: EMPTY };
 }
 
-/// Draws the pixels `from..to` of a layer. Others can be changed too.
+/// Where a tile is in VRAM. It never goes past its end.
+#[inline(always)]
+pub fn tile_address<const WORDS: usize>(regs: &Registers, layer: usize, tile: u16) -> usize {
+    let first = usize::from(regs.tiles[layer]) << 12;
+    (first + usize::from(tile & 0x3FF) * WORDS * 8) % VRAM_WORDS
+}
+
+/// The bits that the pixels of a tile share: its palette, and those that `shared` has for
+/// its priority. `entry` is the map's word.
+#[inline(always)]
+pub fn shared_by_tile<const WORDS: usize>(
+    regs: &Registers,
+    shared: &Shared,
+    layer: usize,
+    entry: u16,
+) -> u16 {
+    let palette = (entry >> 10) & 7;
+    let colour = match WORDS {
+        // Only mode 0 gives each layer its own palettes.
+        1 if regs.mode() == 0 => layer as u16 * 32 + palette * 4,
+        1 => palette * 4,
+        2 => palette * 16,
+        _ if regs.direct_colour() && layer == 0 => palette << 8,
+        _ => 0,
+    };
+    shared.backgrounds[layer][usize::from(entry >> 13 & 1)] | colour
+}
+
+/// Whether [`add`] can put a layer into a screen. Otherwise, that takes more than one step.
+pub fn can_be_added(regs: &Registers, layer: usize) -> bool {
+    has_strips(regs) && regs.mosaic_size(layer).is_none_or(|size| size == 1)
+}
+
+/// Puts the pixels `range` of a layer into `screen`, where the pixel that is nearer is
+/// kept. Others can be changed too. Only for layers that [can be added](can_be_added).
+pub fn add(
+    scene: &Scene<'_>,
+    shared: &Shared,
+    layer: usize,
+    range: Range<usize>,
+    strips: &mut Strips,
+    screen: &mut Pixels,
+) {
+    // Mosaic of one pixel changes nothing in a line, but can still have chosen it.
+    let line = line_in_layer(scene, scene.regs.mosaic_size(layer).is_some());
+    strips.add(scene, shared, layer, line, range, screen);
+}
+
+/// What the last line of a layer used of VRAM, after it was drawn or added. It can be more
+/// than that.
+pub fn pages(regs: &Registers, layer: usize, strips: &Strips) -> Pages {
+    if has_strips(regs) { strips.pages(layer) } else { ALL_PAGES }
+}
+
+/// Whether each line of the mode's layers is all in one [strip](crate::strip), and has one
+/// pixel for each of the 256.
+fn has_strips(regs: &Registers) -> bool {
+    !MODES[regs.mode()].offset_per_tile && !regs.hires_mode()
+}
+
+/// Draws the pixels `range` of a layer into an empty one. Others can be changed too.
 pub fn draw(
     scene: &Scene<'_>,
     shared: &Shared,
     layer: usize,
-    from: usize,
-    to: usize,
+    range: Range<usize>,
+    strips: &mut Strips,
     out: &mut Layer,
 ) {
-    let words = MODES[scene.regs.mode()].words[layer];
-    match (words, scene.regs.hires_mode()) {
-        (1, false) => draw_tiles::<1, false>(scene, shared, layer, from, to, out),
-        (2, false) => draw_tiles::<2, false>(scene, shared, layer, from, to, out),
-        (4, false) => draw_tiles::<4, false>(scene, shared, layer, from, to, out),
-        (1, true) => draw_tiles::<1, true>(scene, shared, layer, from, to, out),
-        (2, true) => draw_tiles::<2, true>(scene, shared, layer, from, to, out),
-        _ => {}
+    let mosaic = scene.regs.mosaic_size(layer);
+    let size = mosaic.unwrap_or(1);
+    let start = range.start - range.start % size;
+    let line = line_in_layer(scene, mosaic.is_some());
+
+    let hires = scene.regs.hires_mode();
+    let Range { start: from, end: to } = range;
+    if has_strips(scene.regs) {
+        strips.add(scene, shared, layer, line, start..to, &mut out.main);
+    } else {
+        match (MODES[scene.regs.mode()].words[layer], hires) {
+            (1, false) => draw_tiles::<1, false>(scene, shared, layer, line, start..to, out),
+            (2, false) => draw_tiles::<2, false>(scene, shared, layer, line, start..to, out),
+            (4, false) => draw_tiles::<4, false>(scene, shared, layer, line, start..to, out),
+            (1, true) => draw_tiles::<1, true>(scene, shared, layer, line, start..to, out),
+            (2, true) => draw_tiles::<2, true>(scene, shared, layer, line, start..to, out),
+            _ => {}
+        }
+    }
+
+    mosaic_across(&mut out.main, size, from, to);
+    if hires && mosaic.is_some() {
+        // A block is twice as wide in the 512 pixels, and shows its first, even one.
+        mosaic_across(&mut out.sub, size, from, to);
+        out.main[MARGIN + from..MARGIN + to].copy_from_slice(&out.sub[MARGIN + from..MARGIN + to]);
     }
 }
 
+/// Draws tiles that are not all in one strip, or have high resolution.
 fn draw_tiles<const WORDS: usize, const HIRES: bool>(
     scene: &Scene<'_>,
     shared: &Shared,
     layer: usize,
-    from: usize,
-    to: usize,
+    line: u16,
+    range: Range<usize>,
     out: &mut Layer,
 ) {
     let regs = scene.regs;
-    let mosaic = regs.mosaic_size(layer);
-    let size = mosaic.unwrap_or(1);
-    let start = from - from % size;
-
     let offset_per_tile = MODES[regs.mode()].offset_per_tile;
-    let first_tiles = usize::from(regs.tiles[layer]) << 12;
-    // Only mode 0 gives each layer its own palettes.
-    let palettes = if regs.mode() == 0 { layer as u16 * 32 } else { 0 };
-    let direct = regs.direct_colour() && layer == 0;
-    let large = regs.bgmode & (0x10 << layer) != 0;
-    let line = line_in_layer(scene, mosaic.is_some());
+    let large = is_large(regs, layer);
 
     let (hofs, vofs) = (regs.hofs[layer], regs.vofs[layer]);
     let fine = usize::from(hofs & 7);
-    for column in (start + fine) / 8..=(to - 1 + fine) / 8 {
+    for column in (range.start + fine) / 8..=(range.end - 1 + fine) / 8 {
         // The first column is never moved.
         let (hofs, vofs) = if offset_per_tile && column > 0 {
             column_offsets(scene, layer, column - 1)
@@ -82,17 +156,10 @@ fn draw_tiles<const WORDS: usize, const HIRES: bool>(
         if large && (y & 8 != 0) != flip_y {
             tile += 16;
         }
-        let row = if flip_y { !y & 7 } else { y & 7 };
-        let palette = (entry >> 10) & 7;
-        let colour = match WORDS {
-            1 => palettes + palette * 4,
-            2 => palette * 16,
-            _ if direct => palette << 8,
-            _ => 0,
-        };
-        let base = shared.backgrounds[layer][usize::from(entry >> 13 & 1)] | colour;
+        let row = usize::from(if flip_y { !y & 7 } else { y & 7 });
+        let base = shared_by_tile::<WORDS>(regs, shared, layer, entry);
         let pixels_of = |tile: u16| {
-            let address = first_tiles + usize::from(tile & 0x3FF) * WORDS * 8 + usize::from(row);
+            let address = tile_address::<WORDS>(regs, layer, tile) + row;
             tiles::row::<WORDS>(scene.vram, address, flip_x)
         };
         let at = MARGIN + column * 8 - fine;
@@ -110,13 +177,12 @@ fn draw_tiles<const WORDS: usize, const HIRES: bool>(
             put_eight(&mut out.main, at, pixels_of(tile), base);
         }
     }
+}
 
-    mosaic_across(&mut out.main, size, from, to);
-    if HIRES && mosaic.is_some() {
-        // A block is twice as wide in the 512 pixels, and shows its first, even one.
-        mosaic_across(&mut out.sub, size, from, to);
-        out.main[MARGIN + from..MARGIN + to].copy_from_slice(&out.sub[MARGIN + from..MARGIN + to]);
-    }
+/// Whether a layer's tiles are 16 pixels high and, without high resolution, as wide.
+#[inline(always)]
+pub fn is_large(regs: &Registers, layer: usize) -> bool {
+    regs.bgmode & (0x10 << layer) != 0
 }
 
 /// Puts bytes 0, 2, 4 and 6 together in the lower half.
@@ -144,12 +210,18 @@ fn line_in_layer(scene: &Scene<'_>, mosaic: bool) -> u16 {
 }
 
 /// The map's word for a place in a layer.
+#[inline(always)]
+fn map_entry(scene: &Scene<'_>, layer: usize, x: u16, y: u16) -> u16 {
+    scene.vram[map_address(scene, layer, x, y)]
+}
+
+/// Where the map's word for a place in a layer is in VRAM.
 ///
 /// Tiles are 8 or 16 wide and high. In modes 5 and 6, they are always 16 of the 512 pixels
 /// wide, which are 8 here.
 #[inline(always)]
-fn map_entry(scene: &Scene<'_>, layer: usize, x: u16, y: u16) -> u16 {
-    let large = scene.regs.bgmode & (0x10 << layer) != 0;
+pub fn map_address(scene: &Scene<'_>, layer: usize, x: u16, y: u16) -> usize {
+    let large = is_large(scene.regs, layer);
     let column = usize::from(x >> if large && !scene.regs.hires_mode() { 4 } else { 3 });
     let row = usize::from(y >> if large { 4 } else { 3 });
     let map = scene.regs.bgsc[layer];
@@ -161,7 +233,7 @@ fn map_entry(scene: &Scene<'_>, layer: usize, x: u16, y: u16) -> u16 {
         // The maps below follow those beside each other.
         address += (row & 32) << if map & 1 != 0 { 6 } else { 5 };
     }
-    scene.vram[address % VRAM_WORDS]
+    address % VRAM_WORDS
 }
 
 /// The scroll of a column in modes 2, 4 and 6, which comes from BG3's map. `entry` counts

@@ -2,14 +2,14 @@
 //!
 //! Each arm is one [`Access`], and each step in it is one cycle, as Bleakley's table has them.
 
-use crate::{Access, Bus, Spc700, decode, flag};
+use crate::{Access, Bus, Spc700, flag};
 
 impl Spc700 {
     /// Does one cycle of the access. Returns whether it was the instruction's last.
-    #[inline]
-    pub(crate) fn access_cycle(&mut self, bus: &mut impl Bus) -> bool {
+    #[inline(always)]
+    pub(crate) fn access_cycle(&mut self, bus: &mut impl Bus, access: Access) -> bool {
         let step = self.step;
-        match decode::TABLE[self.opcode as usize].1 {
+        match access {
             Access::Implied(idle) => {
                 if step == 0 {
                     self.dummy_fetch(bus);

@@ -90,16 +90,25 @@ impl Gsu {
     fn read_status(&mut self, port: u8, clock: u64) -> u8 {
         if port & 1 == 0 {
             let reads = self.running && self.rom_waiting || self.rom_ready > clock;
-            u8::from(self.zero) << 1
-                | u8::from(self.carry) << 2
-                | u8::from(self.sign) << 3
-                | u8::from(self.overflow) << 4
-                | u8::from(self.running) << 5
-                | u8::from(reads) << 6
+            self.flags() | u8::from(self.running) << 5 | u8::from(reads) << 6
         } else {
             let irq = std::mem::take(&mut self.irq);
             self.prefix.alt | u8::from(self.prefix.with) << 4 | u8::from(irq) << 7
         }
+    }
+
+    /// Z, CY, S and OV, as SFR's low byte has them.
+    #[inline]
+    pub(crate) fn flags(&self) -> u8 {
+        u8::from(self.zero) << 1
+            | u8::from(self.carry) << 2
+            | u8::from(self.sign) << 3
+            | u8::from(self.overflow) << 4
+    }
+
+    /// Whether an address is SFR's low byte.
+    pub(crate) fn is_status(&self, address: u32) -> bool {
+        matches!(self.model.port(address), Port::Control(0x30))
     }
 
     /// The main processor writes to a register, at a time that is not before the last one. Only

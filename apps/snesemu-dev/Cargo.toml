@@ -1,0 +1,18 @@
+[package]
+name = "snesemu-dev"
+description = "Runs snesemu's core for developers: to time it, and to compare builds frame by frame."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-app = { git = "https://github.com/emuforge/forge", rev = "3de3701a003746c8b8794ab3cd36033c9907e436" }
+snes-nec-gpl.workspace = true
+snesemu-core = { path = "../../crates/snesemu-core" }

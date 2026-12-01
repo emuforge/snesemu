@@ -85,19 +85,40 @@ pub fn darken(colours: &mut [u16], level: u8) {
     }
 }
 
-/// CGRAM with the brightness, which is made again only when one of them changed. It
-/// remembers what it was made from, so it cannot be old.
+/// Math with the fixed colour, which has the same result for all pixels of a colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixedMath {
+    /// The fixed colour.
+    pub colour: u16,
+    /// It is subtracted, and not added.
+    pub subtract: bool,
+    /// The result is halved.
+    pub halve: bool,
+}
+
+/// CGRAM with the brightness, without math and with it. Each is made again only when
+/// something changed. It remembers what it was made from, so it cannot be old.
 #[derive(Clone, Debug)]
 pub struct Palette {
     colours: [u16; 256],
     level: u8,
     dark: [u16; 256],
+    /// What `with_math` was made with.
+    math: Option<FixedMath>,
+    /// Both, with those that had math second.
+    with_math: [[u16; 256]; 2],
 }
 
 impl Palette {
     /// For colours that are all black.
     pub const fn new() -> Self {
-        Palette { colours: [0; 256], level: 0, dark: [0; 256] }
+        Palette {
+            colours: [0; 256],
+            level: 0,
+            dark: [0; 256],
+            math: None,
+            with_math: [[0; 256]; 2],
+        }
     }
 
     /// The colours with this brightness.
@@ -107,8 +128,34 @@ impl Palette {
             self.colours = *colours;
             self.dark = *colours;
             darken(&mut self.dark, level);
+            self.math = None;
         }
         &self.dark
+    }
+
+    /// The colours with this brightness, and then the same colours with math.
+    pub fn get_with_math(
+        &mut self,
+        colours: &[u16; 256],
+        level: u8,
+        math: FixedMath,
+    ) -> &[u16; 512] {
+        self.get(colours, level);
+        if self.math != Some(math) {
+            self.math = Some(math);
+            let [plain, mixed] = &mut self.with_math;
+            *plain = self.dark;
+            let half = if math.halve { !0 } else { 0 };
+            for (mixed, &colour) in mixed.iter_mut().zip(colours) {
+                *mixed = if math.subtract {
+                    blend::<true>(colour, math.colour, half)
+                } else {
+                    blend::<false>(colour, math.colour, half)
+                };
+            }
+            darken(mixed, level);
+        }
+        self.with_math.as_flattened().try_into().expect("512 colours")
     }
 }
 
@@ -174,6 +221,29 @@ mod tests {
         colours[200] = join([8; 3]);
         assert_eq!(palette.get(&colours, 7)[200], join([4; 3]));
         assert_eq!(palette.get(&colours, 7)[199], join([15; 3]));
+    }
+
+    #[test]
+    fn the_palette_with_math_follows_all_that_it_is_made_from() {
+        let mut palette = Palette::new();
+        let mut colours = [join([20, 10, 31]); 256];
+        let add = FixedMath { colour: join([15, 1, 1]), subtract: false, halve: false };
+        let mixed = palette.get_with_math(&colours, 15, add);
+        assert_eq!([mixed[3], mixed[256 + 3]], [colours[3], join([31, 11, 31])]);
+        let mixed = palette.get_with_math(&colours, 15, FixedMath { halve: true, ..add });
+        assert_eq!([mixed[3], mixed[256 + 3]], [colours[3], join([17, 5, 16])]);
+        let subtract = FixedMath { subtract: true, ..add };
+        let mixed = palette.get_with_math(&colours, 15, subtract);
+        assert_eq!([mixed[3], mixed[256 + 3]], [colours[3], join([5, 9, 30])]);
+        let mixed = palette.get_with_math(&colours, 7, subtract);
+        assert_eq!([mixed[3], mixed[256 + 3]], [join([10, 5, 15]), join([2, 4, 15])]);
+        colours[3] = join([16; 3]);
+        // Also when the colours without math are used in between.
+        assert_eq!(palette.get(&colours, 7)[3], join([8; 3]));
+        let mixed = palette.get_with_math(&colours, 7, subtract);
+        assert_eq!([mixed[3], mixed[256 + 3]], [join([8; 3]), join([0, 7, 7])]);
+        let other = FixedMath { colour: 0, ..subtract };
+        assert_eq!(palette.get_with_math(&colours, 7, other)[256 + 3], join([8; 3]));
     }
 
     #[test]

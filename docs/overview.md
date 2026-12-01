@@ -50,5 +50,5 @@ It has no base, so all of it is ours. Some of what it does:
 - **Games that check a chip for us.** The games with an SPC7110 test their chip themselves when their save is empty. They found a mistake,
   and now say that all is right, also what the battery keeps, with the clock ([how](how-it-was-made.md#a-chip-that-tests-itself)).
 - **Clocks in cartridges** that go on while the console is off ([how](hw/cartridges.md#a-battery-with-a-clock)).
-- **It does nothing until something can tell.** The picture and the sound side catch up
-  in one go ([how](architecture.md#doing-nothing)).
+- **It does nothing until something can tell.** The picture, the sound and the chips in cartridges catch up in one go, lines that did
+  not change are not drawn again, and waits are passed. [Performance](performance.md) explains each change.

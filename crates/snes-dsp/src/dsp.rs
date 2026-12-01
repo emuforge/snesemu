@@ -324,6 +324,26 @@ impl Dsp {
         self.registers[usize::from(register & 0x7F)]
     }
 
+    /// If the chip changes this register by itself: ENDX, VxENVX or VxOUTX. The others stay as they
+    /// were written, so the chip can be behind when they are read.
+    pub const fn is_status(register: u8) -> bool {
+        let register = register as usize & 0x7F;
+        register == ENDX || matches!(register & 15, ENVX | OUTX)
+    }
+
+    /// If this write could do anything, also when the chip is behind. Many programs write the same
+    /// values again and again. That does something for KON, which keys on again, and for the registers that the
+    /// chip changes.
+    pub fn write_matters(&self, register: u8, value: u8) -> bool {
+        match self.registers.get(usize::from(register)) {
+            None => false,
+            Some(_) if usize::from(register) == KON || Self::is_status(register) => true,
+            // FLG does not work as it is read until it is written.
+            Some(_) if usize::from(register) == FLG && self.flags != value => true,
+            Some(&old) => old != value,
+        }
+    }
+
     /// Writes a register. A write to one at $80 or above does nothing.
     ///
     /// A write to ENDX clears all of it, whatever the value is. Writes to ENDX, VxENVX and

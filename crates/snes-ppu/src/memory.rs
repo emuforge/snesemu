@@ -104,9 +104,9 @@ impl Vram {
         self.address = self.address.wrapping_add(step);
     }
 
-    /// The address of the word that is used. Remapping turns the lowest 8, 9 or 10 bits
+    /// The address of the word that is used, below [`VRAM_WORDS`]. Remapping turns the lowest 8, 9 or 10 bits
     /// left by three.
-    fn remapped(&self) -> usize {
+    pub fn remapped(&self) -> usize {
         let address = self.address;
         let bits = match (self.mode >> 2) & 3 {
             0 => return usize::from(address) % VRAM_WORDS,

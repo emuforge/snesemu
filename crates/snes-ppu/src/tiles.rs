@@ -35,6 +35,18 @@ pub fn row<const WORDS: usize>(vram: &VramWords, address: usize, flip: bool) -> 
     if flip { pixels.swap_bytes() } else { pixels }
 }
 
+/// Puts the eight pixels of a row into eight places, where the larger value is kept. Pixels
+/// that are not 0 have the bits of `shared`.
+///
+/// The row is in memory, as the compiler then works on all of its bytes at once.
+#[inline(always)]
+pub fn put_nearer(places: &mut [u16; 8], row: &[u8; 8], shared: u16) {
+    for (place, &pixel) in places.iter_mut().zip(row) {
+        let solid = if pixel == 0 { 0 } else { !0 };
+        *place = (*place).max((u16::from(pixel) | shared) & solid);
+    }
+}
+
 /// Four lanes of 16 bits with a 1 in each.
 const ONES: u64 = 0x0001_0001_0001_0001;
 

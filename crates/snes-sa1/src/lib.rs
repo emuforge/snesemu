@@ -91,7 +91,13 @@
 //!
 //! In reset, with the wait bit and after STP, the processor does nothing until the main processor
 //! writes $2200. WAI passes at once, up to its next timer or DMA interrupt, or the time to run to.
-//! Its DMA, conversion and timer go on. Loops that wait for something in memory are run.
+//! Its DMA, conversion and timer go on.
+//!
+//! **A loop of the program that waits for something** in memory or in CFR is found after two rounds
+//! (`waiting.rs`). Its other rounds are passed at once. Until [`Sa1::waits`] ends, nothing that the main
+//! processor can see is different, so the core does not have to call [`Sa1::run_to`]: it reads with
+//! [`Sa1::peek`]. Writes and vectors need their own call as always. When something else changes BW-RAM,
+//! such as a battery's save, call [`Sa1::forget`] first.
 //!
 //! # What it rests on
 //!
@@ -120,6 +126,7 @@ mod math;
 mod signals;
 mod timer;
 mod timing;
+mod waiting;
 
 use forge_state::{StateIo, Stateful};
 use snes_65816::{Cpu, Next};
@@ -128,6 +135,7 @@ use chip::{Chip, Held, Side};
 use map::{Area, Low, Map};
 use signals::{Signals, main};
 use timing::Costs;
+use waiting::Waiting;
 
 pub use timing::Uses;
 
@@ -156,6 +164,8 @@ pub enum Region {
 pub struct Sa1 {
     cpu: Cpu,
     chip: Chip,
+    /// It is no part of a comparison.
+    waiting: Waiting,
 }
 
 impl Stateful for Sa1 {
@@ -166,9 +176,12 @@ impl Stateful for Sa1 {
     /// [`Sa1::run_to`] before saving, and compare [`Sa1::time`] with the core's after loading.**
     fn state(&mut self, io: &mut StateIo) {
         io.section(*b"SA1 ", 1, |io, _| {
-            let Self { cpu, chip } = self;
+            let Self { cpu, chip, waiting } = self;
             cpu.state(io);
             chip.state(io);
+            if io.loading() {
+                waiting.forget();
+            }
             if io.loading() && io.failed().is_none() && !chip.loaded(cpu) {
                 io.fail("the SA-1 has values that it cannot have");
             }
@@ -196,7 +209,7 @@ impl Sa1 {
             math: math::Math::POWER_ON,
             bits: bits::Bits::default(),
         };
-        Self { cpu: Cpu::new(), chip }
+        Self { cpu: Cpu::new(), chip, waiting: Waiting::new() }
     }
 
     /// The console's reset, at a time up to which the chip has run. Call [`Sa1::run_to`] first.
@@ -212,6 +225,7 @@ impl Sa1 {
         chip.dma.reset();
         chip.math.reset();
         chip.find_costs();
+        self.waiting.forget();
     }
 
     /// Runs up to a time. Only the processor can be ahead then, by less than [`LONGEST_STEP`], and
@@ -224,12 +238,15 @@ impl Sa1 {
 
     /// Runs up to a time, and passes waits or not.
     fn run<const PASS: bool>(&mut self, clock: u64, rom: &[u8], ram: &mut [u8]) {
-        let mut side = Side { chip: &mut self.chip, rom, ram, direct: 0 };
+        let Self { cpu, chip, waiting } = self;
+        let mut side = Side { chip, rom, ram, direct: 0, changed: false };
         // Only the main processor can stop it or let it run, and that is never during a call.
         if side.chip.signals.runs() {
+            waiting.pass(side.chip, clock);
             while side.chip.clock < clock {
                 side.direct = clock + 1;
                 if side.chip.is_unsettled() {
+                    waiting.changed = true;
                     let start = side.chip.clock;
                     side.chip.settle(start, rom, side.ram);
                     if side.chip.dma.writes_by_itself() {
@@ -242,7 +259,7 @@ impl Sa1 {
                     side.chip.clock = end.min(clock);
                     continue;
                 }
-                match self.cpu.next {
+                match cpu.next {
                     Next::Stopped => break,
                     Next::Wait if PASS => {
                         side.pass_wait(clock);
@@ -252,11 +269,18 @@ impl Sa1 {
                     }
                     _ => {}
                 }
-                self.cpu.step(&mut side);
+                let before = cpu.location();
+                cpu.step(&mut side);
+                if PASS && cpu.location() <= before {
+                    waiting.changed |= std::mem::take(&mut side.changed);
+                    waiting.went_back(cpu, &mut side, clock);
+                }
             }
         }
-        self.chip.settle(clock, rom, ram);
-        self.chip.now = clock;
+        // Its flag is set now.
+        waiting.changed |= side.changed || side.chip.timer.at <= clock;
+        side.chip.settle(clock, rom, side.ram);
+        side.chip.now = clock;
     }
 
     /// The main processor reads a byte. [`None`] is open bus.
@@ -264,14 +288,40 @@ impl Sa1 {
         let area = map::area(address);
         if area == Area::Rom {
             let value = self.vector(address, clock, rom, ram);
-            return value.or_else(|| rom.get(self.rom_address(address, rom.len())?).copied());
+            return value.or_else(|| self.rom_byte(address, rom));
         }
         self.run_to(clock, rom, ram);
-        let at = match area {
-            Area::BwRam => match self.chip.read_tiles(address, ram) {
-                Some(value) => return Some(value),
-                None => address,
-            },
+        if area == Area::BwRam
+            && let Some(value) = self.chip.read_tiles(address, ram)
+        {
+            return Some(value);
+        }
+        self.peek(address, rom, ram)
+    }
+
+    fn rom_byte(&self, address: u32, rom: &[u8]) -> Option<u8> {
+        rom.get(self.rom_address(address, rom.len())?).copied()
+    }
+
+    /// Whether the program waits until this time or a later one, so that nothing is different until then for the
+    /// main processor. It only has to run for a write or a vector. [`Sa1::peek`] is what
+    /// [`Sa1::read`] would give.
+    #[inline]
+    #[must_use]
+    pub fn waits(&self, clock: u64) -> bool {
+        clock <= self.waiting.until()
+    }
+
+    /// What [`Sa1::read`] gives as the chip is now, when there is no conversion. It has run up to that
+    /// time, or [it waits](Sa1::waits) until then.
+    #[must_use]
+    pub fn peek(&self, address: u32, rom: &[u8], ram: &[u8]) -> Option<u8> {
+        let at = match map::area(address) {
+            Area::Rom => {
+                let replaced = self.chip.signals.main_vector(address);
+                return replaced.or_else(|| self.rom_byte(address, rom));
+            }
+            Area::BwRam => address,
             Area::Low(low) => match map::low(low) {
                 Low::Window => self.chip.map.main_window(low),
                 Low::IRam => return Some(self.chip.i_ram[usize::from(low & 0x7FF)]),
@@ -292,6 +342,7 @@ impl Sa1 {
                 Low::Window => self.chip.map.main_window(low),
                 Low::IRam => {
                     self.run_to(clock, rom, ram);
+                    self.waiting.forget();
                     let at = low & 0x7FF;
                     if map::can_write_i_ram(self.chip.map.main_writes_i_ram, at.into()) {
                         self.chip.i_ram[usize::from(at)] = value;
@@ -300,6 +351,7 @@ impl Sa1 {
                 }
                 Low::Register => {
                     self.run_to(clock, rom, ram);
+                    self.waiting.forget();
                     if low == 0x2200 {
                         self.write_control(value);
                     } else {
@@ -312,6 +364,7 @@ impl Sa1 {
             _ => return,
         };
         self.run_to(clock, rom, ram);
+        self.waiting.forget();
         if self.chip.map.can_write_bw_ram(at)
             && let Some(at) = map::in_ram(at, ram.len())
         {
@@ -352,11 +405,24 @@ impl Sa1 {
         }
     }
 
+    /// Something else has changed the RAM: [`Sa1::waits`] cannot count on it.
+    pub fn forget(&mut self) {
+        self.waiting.forget();
+    }
+
+    /// CXB, DXB, EXB and FXB, which only the main processor writes. No other register changes
+    /// [`Sa1::rom_address`].
+    #[must_use]
+    pub fn rom_blocks(&self) -> [u8; 4] {
+        self.chip.map.blocks
+    }
+
     /// Says which memory in the cartridge the main processor uses from a time on, until the next
     /// call. This only changes how long the SA-1's accesses take.
     pub fn set_main_uses(&mut self, uses: Uses, clock: u64, rom: &[u8], ram: &mut [u8]) {
         if uses != self.chip.main_uses {
             self.run_to(clock, rom, ram);
+            self.waiting.forget();
             self.chip.main_uses = uses;
             self.chip.find_costs();
         }
@@ -384,7 +450,7 @@ impl Sa1 {
         let enabled = self.chip.signals.main_enabled;
         let mut next = NEVER;
         if enabled & main::IRQS != 0 {
-            let write = self.chip.next_write(&self.cpu);
+            let write = self.chip.next_write(&self.cpu, self.waiting.until());
             if enabled & main::IRQ != 0 {
                 next = write.min(self.chip.held_register(Some(0x2209)));
             }
@@ -429,6 +495,7 @@ impl Sa1 {
     pub fn load_i_ram(&mut self, kept: &[u8]) -> bool {
         let fits = kept.len() == self.chip.i_ram.len();
         if fits {
+            self.waiting.forget();
             self.chip.i_ram.copy_from_slice(kept);
         }
         fits

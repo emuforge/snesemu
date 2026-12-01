@@ -31,10 +31,14 @@ runs past that time,** as the sound processor can stop after any cycle, also in 
 So how often it catches up changes nothing. A test compares this with catching up for each master clock, with
 all timers, noise and echo.
 
-**In each cycle:**
+**It is as if this happened in each cycle:**
 
 1. **The S-DSP does one of its 32 steps.** It uses the memory first (fullsnes, "SNES APU Low Level Timings").
 2. **The processor does its cycle:** one read, one write, or one cycle inside.
+
+**The processor really does whole instructions** while there is time for the longest one, with the same code and the same use of the bus
+in the same cycles. **The S-DSP does its steps later, many at once,** but before anything could tell. **And waits are passed**
+([how](../performance.md#sound)). A test with random programs compares all of this with going cycle by cycle.
 
 A port that the main processor writes is there for the cycles that come after that clock. Each of the four
 bytes in each direction keeps its value until it is written again. If both sides use a byte at the same time,
@@ -312,9 +316,8 @@ the table, only the function that makes it has to change.
 - **Where it starts:** it starts with step 0, and KON and KOFF are first loaded in the second sample, 62 and
   126 cycles after a count of the first two timers' dividers. That is the more frequent of the two ways in which the chip starts.
 
-The S-DSP also has a way to do many samples at once, and one to say which pages of memory it could use until
-then. Tests compare both with single steps. The core does not use them yet
-([architecture](../architecture.md#doing-nothing)).
+The S-DSP can do many samples at once, and says which memory it could use until then. Tests compare both with
+single steps. [The core uses both](../performance.md#sound), so the S-DSP is mostly behind the processor.
 
 ## What was tested
 

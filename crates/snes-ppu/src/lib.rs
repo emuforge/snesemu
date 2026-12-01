@@ -53,11 +53,20 @@
 //! for tests. `tests/same.rs` compares all of this with random accesses, also with states
 //! that go on in another PPU.
 //!
-//! What is made ahead is not part of the state: windows, colours with their brightness,
-//! and objects sorted into lines. Each remembers what it was made from, so loading a state
-//! cannot leave an old one. VRAM, CGRAM and OAM each change only in the `write` of their
-//! own port in `memory`, and when a state is loaded. So they could count their changes
-//! there, for lines that stay the same from one frame to the next. This is not built.
+//! What is made ahead is not part of the state:
+//!
+//! - Windows, colours with their brightness and math, and objects sorted into lines. Each
+//!   remembers all that it was made from, so it cannot be old.
+//! - The tiles of a strip of 8 lines for each layer (`strip`), and which of them have no
+//!   pixels. They remember what they were made from, but for VRAM.
+//! - What each line was drawn from (`unchanged`). **A whole line that has not changed since
+//!   the last picture stays as it is** in the buffer. VRAM, in pages of 1K words, and CGRAM
+//!   say when they change.
+//!
+//! VRAM and CGRAM each change only in [`Ppu::write`], which tells these, and when a state is
+//! loaded, which makes them forget everything. So does a switch to or from the exact way.
+//! Lines of interlaced pictures are always drawn. `tests/strips.rs` and a test in `ppu`
+//! compare both with each dot by itself, over several pictures with few changes.
 //!
 //! # What is a guess
 //!
@@ -110,7 +119,9 @@ mod ppu;
 mod priority;
 mod registers;
 mod scene;
+mod strip;
 mod tiles;
+mod unchanged;
 mod window;
 
 pub use beam::{Beam, Region};

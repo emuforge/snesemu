@@ -1,6 +1,8 @@
 //! Savestates of whole consoles, which run random programs of our own: without a chip, and with each
 //! chip that there is.
 
+mod waits;
+
 use super::*;
 use crate::cartridge::{Map, tests::rom};
 use crate::chip::Chip;
@@ -559,7 +561,7 @@ fn chip_works(console: &Console) -> bool {
     match &console.bus.chip {
         None => false,
         Some(Chip::Cx4(chip)) => !chip.is_quiet(),
-        Some(Chip::SuperFx(gsu, _)) => gsu.running(),
+        Some(Chip::SuperFx(gsu, ..)) => gsu.running(),
         Some(Chip::Sa1(sa1)) => sa1.processor_time() > sa1.time(),
         // They are only at work in an access, or have no work that stays.
         Some(

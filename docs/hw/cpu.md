@@ -39,7 +39,8 @@ in this mode, and those of the instructions that the 65C816 added do not.
 **The processor runs a whole instruction at a time, with one call to the bus for each of its cycles:** a read,
 a read of a vector, a write, or a cycle inside, which uses no address. The bus moves time on in each of these
 calls. So the rest of the console is always at the right time for an access, even though the instruction
-cannot stop in the middle. One step is one instruction, the sequence that enters an interrupt, one byte of
+cannot stop in the middle. Two bytes of an instruction are read together where nothing can happen in between, and
+[waits are passed](../performance.md#the-main-processor). One step is one instruction, the sequence that enters an interrupt, one byte of
 `MVN` or `MVP`, or one cycle while `WAI` or `STP` has stopped it.
 
 ## What it sees

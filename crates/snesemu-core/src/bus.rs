@@ -29,12 +29,13 @@
 //! - Main memory has one value everywhere when the console is turned on.
 
 mod state;
+pub(crate) mod wait;
 
 use snes_65816::Interrupts;
 use snes_ppu::{Beam, Ppu, Region};
 
 use crate::cartridge::{Cartridge, PAGE_BITS, PAGES, Page, Video};
-use crate::chip::Chip;
+use crate::chip::{Chip, Direct, Left};
 use crate::dma::Dma;
 use crate::input::Pads;
 use crate::math::Math;
@@ -85,7 +86,25 @@ enum Place {
     Registers,
     /// The cartridge's chip.
     Chip,
+    /// The ROM from here on while the chip leaves it to the main processor ([`Bus::chip_left`]), and
+    /// otherwise the chip.
+    ChipRom(u32),
+    /// The same for the RAM.
+    ChipRam(u32),
+    /// [`Place::ChipRom`] somewhere else, as the chip's banks have changed. The next read finds where.
+    ChipNew,
     Open,
+}
+
+impl Place {
+    /// What a page has that the chip answers for.
+    fn of_chip(chip: &Chip, cartridge: &Cartridge, address: u32) -> Self {
+        match chip.direct(address, cartridge.rom_size(), cartridge.ram_size()) {
+            Some(Direct::Rom(start)) => Self::ChipRom(start),
+            Some(Direct::Ram(start)) => Self::ChipRam(start),
+            None => Self::Chip,
+        }
+    }
 }
 
 /// A line, for finding IRQs.
@@ -124,6 +143,8 @@ pub struct Bus {
     /// When its interrupt can next change, and what it was then.
     chip_at: u64,
     chip_irq: bool,
+    /// The memory that it leaves to the main processor. [`Bus::places`] fits its banks.
+    chip_left: Left,
     /// Whether the game may have changed the cartridge's clock since [`Bus::clock_battery`].
     pub(crate) clock_written: bool,
     pub(crate) ppu: Ppu,
@@ -185,6 +206,7 @@ impl Bus {
             chip,
             chip_at: NEVER,
             chip_irq: false,
+            chip_left: Left::default(),
             clock_written: true,
             cartridge,
             ppu: Ppu::new(region),
@@ -217,6 +239,7 @@ impl Bus {
             joypads: [0; 2],
         };
         bus.line_end = u64::from(bus.ppu.line_clocks(0));
+        bus.chip_left = bus.chip.as_ref().map(Chip::left).unwrap_or_default();
         bus.map();
         bus.set_fast_rom(false);
         bus.look_at_chip();
@@ -257,11 +280,13 @@ impl Bus {
         for (page, place) in self.places.iter_mut().enumerate() {
             let address = (page << PAGE_BITS) as u32;
             let (bank, low) = (address >> 16, address & 0xFFFF);
+            let chip = self.chip.as_ref().filter(|chip| chip.answers(address));
+            let chip = chip.map(|chip| Place::of_chip(chip, &self.cartridge, address));
             *place = match (bank, low) {
                 (0x7E..=0x7F, _) => Place::Main(address & 0x1_FFFF),
                 (0x00..=0x3F | 0x80..=0xBF, 0x0000) => Place::Main(0),
                 (0x00..=0x3F | 0x80..=0xBF, 0x2000 | 0x4000) => Place::Registers,
-                _ if self.chip.as_ref().is_some_and(|chip| chip.answers(address)) => Place::Chip,
+                _ if chip.is_some() => chip.unwrap_or(Place::Chip),
                 // Where a chip that has the cartridge answers nothing, there is nothing. It can
                 // be behind, or keep the ROM or the RAM for itself.
                 _ if self.chip.as_ref().is_some_and(Chip::has_cartridge) => Place::Open,
@@ -373,7 +398,7 @@ impl Bus {
             self.irq_since = now;
             self.find_irq(now + 1);
         } else if now == self.chip_at {
-            self.run_chip();
+            self.run_chip_event();
         } else if self.pads_busy {
             self.pads_busy = false;
             self.pads_at = NEVER;
@@ -453,19 +478,64 @@ impl Bus {
         }
     }
 
-    /// Takes the chip's interrupt, and when it can next change. That is never now, so that time goes on.
+    /// The chip's next event has come.
+    fn run_chip_event(&mut self) {
+        if let Some(chip) = &mut self.chip {
+            let (rom, ram) = self.cartridge.memories();
+            chip.run_event(self.clock, rom, ram);
+            self.look_at_chip();
+        }
+    }
+
+    /// Something outside of the console changes the cartridge's RAM.
+    pub(crate) fn forget_ram(&mut self) {
+        self.run_chip();
+        if let Some(chip) = &mut self.chip {
+            chip.forget();
+        }
+        self.look_at_chip();
+    }
+
+    /// Takes the chip's interrupt, when it can next change, and what the chip leaves to the main
+    /// processor. The time is never now, so that time goes on.
     fn look_at_chip(&mut self) {
         if let Some(chip) = &self.chip {
             self.chip_irq = chip.irq();
             self.chip_at = chip.next_event().map_or(NEVER, |time| time.max(self.clock + 1));
+            let left = chip.left();
+            let before = std::mem::replace(&mut self.chip_left, left);
+            if left.banks != before.banks {
+                self.change_banks();
+            }
         }
         self.arm();
+    }
+
+    /// The ROM is somewhere else. Some games do this often, and then use only a few of these pages.
+    #[cold]
+    fn change_banks(&mut self) {
+        for place in self.places.iter_mut() {
+            if let Place::ChipRom(_) = place {
+                *place = Place::ChipNew;
+            }
+        }
+    }
+
+    /// Reads a page for the first time since then.
+    #[cold]
+    #[inline(never)]
+    fn read_new_page(&mut self, address: u32) -> u8 {
+        if let Some(chip) = &self.chip {
+            let page = (address >> PAGE_BITS) as usize % PAGES;
+            self.places[page] = Place::of_chip(chip, &self.cartridge, address & !OFFSET);
+        }
+        self.read_chip(address)
     }
 
     #[inline(never)]
     fn read_chip(&mut self, address: u32) -> u8 {
         let Some(chip) = &mut self.chip else { return self.open_bus };
-        let plain = chip.is_plain(address);
+        let plain = chip.waits(self.clock) || chip.is_plain(address);
         let (rom, ram) = self.cartridge.memories();
         let value = chip.read(address, self.clock, rom, ram).unwrap_or(self.open_bus);
         if !plain {
@@ -561,10 +631,25 @@ impl Bus {
         match self.places[(address >> PAGE_BITS) as usize % PAGES] {
             Place::Main(start) => self.main[(start + offset) as usize % MAIN_MEMORY],
             Place::Rom(start) => self.cartridge.rom(start + offset).unwrap_or(self.open_bus),
-            Place::Ram(start) => self.cartridge.ram(start + offset),
+            Place::ChipRom(start) if self.chip_left.rom => {
+                self.cartridge.rom(start + offset).unwrap_or(self.open_bus)
+            }
+            _ => self.load_other(address),
+        }
+    }
+
+    /// Reads a byte that is not in main memory or the ROM.
+    #[inline(never)]
+    fn load_other(&mut self, address: u32) -> u8 {
+        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
+            Place::Ram(start) => self.cartridge.ram(start + (address & OFFSET)),
             Place::Registers => self.read_register(address as u16),
-            Place::Chip => self.read_chip(address),
-            Place::Open => self.open_bus,
+            Place::ChipRam(start) if self.chip_left.ram => {
+                self.cartridge.ram(start + (address & OFFSET))
+            }
+            Place::Chip | Place::ChipRom(_) | Place::ChipRam(_) => self.read_chip(address),
+            Place::ChipNew => self.read_new_page(address),
+            Place::Main(_) | Place::Rom(_) | Place::Open => self.open_bus,
         }
     }
 
@@ -574,10 +659,23 @@ impl Bus {
         let offset = address & OFFSET;
         match self.places[(address >> PAGE_BITS) as usize % PAGES] {
             Place::Main(start) => self.main[(start + offset) as usize % MAIN_MEMORY] = value,
-            Place::Ram(start) => self.cartridge.set_ram(start + offset, value),
+            _ => self.store_other(address, value),
+        }
+    }
+
+    /// Writes a byte that is not in main memory.
+    #[inline(never)]
+    fn store_other(&mut self, address: u32, value: u8) {
+        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
+            Place::Ram(start) => self.cartridge.set_ram(start + (address & OFFSET), value),
             Place::Registers => self.write_register(address as u16, value),
-            Place::Chip => self.write_chip(address, value),
-            Place::Rom(_) | Place::Open => {}
+            Place::ChipRam(start) if self.chip_left.ram => {
+                self.cartridge.set_ram(start + (address & OFFSET), value);
+            }
+            Place::Chip | Place::ChipRom(_) | Place::ChipRam(_) | Place::ChipNew => {
+                self.write_chip(address, value);
+            }
+            Place::Main(_) | Place::Rom(_) | Place::Open => {}
         }
     }
 
@@ -745,6 +843,35 @@ impl snes_65816::Bus for Bus {
         self.begin(self.clocks(address));
         self.open_bus = self.load(address);
         self.open_bus
+    }
+
+    /// When nothing is due before the second cycle, nothing can change its byte or be seen in between.
+    #[inline(always)]
+    fn read_program(&mut self, low: u32, high: u32) -> u16 {
+        let offset = low & OFFSET;
+        let clocks = self.clocks(low);
+        // Both are in the same page, as a bank ends where a page does.
+        if offset != OFFSET && self.clock + clocks < self.next {
+            let word = match self.places[(low >> PAGE_BITS) as usize % PAGES] {
+                Place::Main(start) => {
+                    let at = (start + offset) as usize;
+                    self.main.get(at..at + 2).and_then(|bytes| bytes.try_into().ok())
+                }
+                Place::Rom(start) => self.cartridge.rom_word(start + offset),
+                // Only a write or an event could change this, and there is none.
+                Place::ChipRom(start) if self.chip_left.rom => {
+                    self.cartridge.rom_word(start + offset)
+                }
+                _ => None,
+            };
+            if let Some(word) = word {
+                self.clock += clocks * 2;
+                self.cycles += 2;
+                self.open_bus = word[1];
+                return u16::from_le_bytes(word);
+            }
+        }
+        u16::from_le_bytes([self.read(low), self.read(high)])
     }
 
     fn read_vector(&mut self, address: u32) -> u8 {

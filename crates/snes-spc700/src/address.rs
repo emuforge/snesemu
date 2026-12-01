@@ -3,14 +3,14 @@
 //! Each arm is one [`Addressing`], and each step in it is one cycle, as Bleakley's table has them.
 //! The opcode's own cycle came before.
 
-use crate::{Addressing, Bus, Spc700, decode};
+use crate::{Addressing, Bus, Spc700};
 
 impl Spc700 {
     /// Does one cycle of the addressing. Returns whether it was the last.
-    #[inline]
-    pub(crate) fn address_cycle(&mut self, bus: &mut impl Bus) -> bool {
+    #[inline(always)]
+    pub(crate) fn address_cycle(&mut self, bus: &mut impl Bus, addressing: Addressing) -> bool {
         let step = self.step;
-        match decode::TABLE[self.opcode as usize].0 {
+        match addressing {
             // These take no cycles, so `cycle` never comes here with them. Only a damaged state does.
             Addressing::None | Addressing::Immediate => bus.idle(),
             Addressing::Direct => {

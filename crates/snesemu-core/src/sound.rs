@@ -2,7 +2,13 @@
 //!
 //! **It only runs when something could tell.** The main processor brings it up to its own time before
 //! it uses a port, and at the end of a frame ([`Sound::catch_up`]). It never runs past that time,
-//! as the sound processor can stop after any cycle.
+//! as the sound processor can stop after any cycle. Within that:
+//!
+//! - **The sound processor does whole instructions** while there is time for the longest one.
+//! - **The S-DSP is behind it,** and catches up before something could tell ([`late`]).
+//! - **Waits are passed** ([`wait`]).
+//!
+//! [`Sound::set_exact`] does none of these.
 //!
 //! The documents are the SNESdev Wiki's "S-SMP" (<https://snes.nesdev.org/wiki/S-SMP>) and "Timing",
 //! and "SNES APU Memory and I/O Map" and "SNES APU SPC700 I/O Ports" in fullsnes
@@ -18,7 +24,9 @@
 //! - What memory has when the console is turned on is one pattern that was seen: 32 bytes of 0 and 32 of
 //!   $FF, again and again. Other chips have others.
 
+mod late;
 mod timer;
+mod wait;
 
 use forge_state::{StateIo, Stateful, state_struct};
 use snes_dsp::{Dsp, RAM_SIZE};
@@ -26,7 +34,9 @@ use snes_spc700::{Bus, Spc700};
 
 use crate::boot;
 use crate::cartridge::Video;
+use late::Late;
 use timer::Timer;
+use wait::Wait;
 
 /// Room for 2,048 samples, left and right. A frame has at most about 650.
 const SAMPLES: usize = 2 * 2048;
@@ -55,6 +65,8 @@ pub struct Sound {
     clock: u64,
     /// What is left of a cycle, in parts of the ratio.
     part: u64,
+    /// A switch: see [`Sound::set_exact`].
+    exact: bool,
 }
 
 /// See [`Sound::ports`].
@@ -77,7 +89,9 @@ pub struct Ports {
 struct Rest {
     ram: Box<[u8; RAM_SIZE]>,
     dsp: Dsp,
-    /// The cycles since the console was turned on.
+    /// The cycles since the console was turned on. During one, it is how many came before it. So the
+    /// timers tick in the same cycles as the S-DSP's steps that they belong to (snes-dsp, "Power-on
+    /// and reset").
     now: u64,
     timers: [Timer; 3],
     /// What each side wrote for the other one.
@@ -88,6 +102,14 @@ struct Rest {
     /// Whether our boot program is at $FFC0.
     boot: bool,
     samples: Vec<i16>,
+    /// How far the S-DSP is behind. It is not behind when a state is saved.
+    late: Late,
+    /// Whether anything changed, or could, since a [`Wait`] last looked, and the timers that were
+    /// read and had nothing (bits).
+    changed: bool,
+    timers_read: u8,
+    /// How many cycles of waits were passed, for tests.
+    passed: u64,
 }
 state_struct!(Rest {
     ram,
@@ -99,7 +121,7 @@ state_struct!(Rest {
     dsp_address,
     test,
     boot,
-} skip { samples });
+} skip { samples, late, changed, timers_read, passed });
 
 impl Stateful for Sound {
     /// All of it but for the samples, and for which console it is, which has to be the same. It is
@@ -109,17 +131,19 @@ impl Stateful for Sound {
     /// [`Sound::is_at`] after loading.
     fn state(&mut self, io: &mut StateIo) {
         if !io.loading() {
-            let Rest { timers, now, .. } = &mut self.rest;
+            let Rest { timers, now, late, .. } = &mut self.rest;
+            debug_assert!(late.is_at(*now), "the S-DSP is behind");
             timers.iter_mut().for_each(|timer| timer.catch_up(*now));
         }
         io.section(*b"SND ", 1, |io, _| {
-            let Self { cpu, rest, ratio: _, clock, part } = self;
+            let Self { cpu, rest, ratio: _, clock, part, exact: _ } = self;
             cpu.state(io);
             rest.state(io);
             clock.state(io);
             part.state(io);
             if io.loading() {
                 rest.samples.clear();
+                rest.late = Late::at(rest.now);
                 if !rest.timers.iter().all(|timer| timer.is_sane(rest.now)) {
                     io.fail("a timer of the sound side has values that it cannot have");
                 }
@@ -156,9 +180,13 @@ impl Sound {
             test: TEST,
             boot: true,
             samples: Vec::with_capacity(SAMPLES),
+            late: Late::at(0),
+            changed: false,
+            timers_read: 0,
+            passed: 0,
         };
         let cpu = Spc700::new(boot_vector());
-        Self { cpu, rest, ratio: ratio(video), clock: 0, part: 0 }
+        Self { cpu, rest, ratio: ratio(video), clock: 0, part: 0, exact: false }
     }
 
     /// The reset button. Memory stays as it is, and the dividers of the timers go on.
@@ -166,6 +194,7 @@ impl Sound {
         self.catch_up(clock);
         let rest = &mut self.rest;
         rest.dsp.reset();
+        rest.late = Late::at(rest.now);
         (rest.to_sound, rest.to_main) = ([0; 4], [0; 4]);
         (rest.test, rest.boot) = (TEST, true);
         for timer in &mut rest.timers {
@@ -175,41 +204,74 @@ impl Sound {
         self.cpu.reset(boot_vector());
     }
 
-    /// Runs up to a master clock, which is not before the last one.
+    /// For tests and tools: the sound processor and the S-DSP go in step, one cycle at a time, and no
+    /// wait is passed. The result is the same.
+    pub fn set_exact(&mut self, on: bool) {
+        self.exact = on;
+    }
+
+    /// Runs up to a master clock, which is not before the last one, with all that it made.
     pub fn catch_up(&mut self, clock: u64) {
+        self.run_to(clock);
+        self.rest.finish();
+    }
+
+    /// Runs up to a master clock, as far as the main processor can see it: the S-DSP can be behind.
+    fn run_to(&mut self, clock: u64) {
         let (cycles, clocks) = self.ratio;
         self.part += (clock - self.clock) * cycles;
         self.clock = clock;
-        for _ in 0..self.part / clocks {
-            self.cycle();
-        }
+        let count = self.part / clocks;
         self.part %= clocks;
+        if self.exact {
+            (0..count).for_each(|_| self.exact_cycle());
+        } else {
+            self.run(count);
+        }
     }
 
-    #[inline]
-    fn cycle(&mut self) {
-        // While it runs, `now` is how many cycles came before this one. So the timers tick in the
-        // same cycles as the S-DSP's steps that they belong to (snes-dsp, "Power-on and reset").
-        let rest = &mut self.rest;
-        // It uses the memory first in each cycle.
-        if let Some((left, right)) = rest.dsp.step(&mut rest.ram)
-            && rest.samples.len() < SAMPLES
-        {
-            rest.samples.extend([left, right]);
+    /// Runs that many cycles. The main processor changes nothing while they run.
+    fn run(&mut self, cycles: u64) {
+        let Self { cpu, rest, .. } = self;
+        let end = rest.now + cycles;
+        while rest.now < end && !cpu.at_instruction_start() {
+            rest.look_ahead(1);
+            cpu.cycle(rest);
         }
-        self.cpu.cycle(rest);
-        self.rest.now += 1;
+        let most = u64::from(Spc700::MOST_CYCLES);
+        let mut wait = Wait::new();
+        while rest.now + most <= end && cpu.at_instruction_start() {
+            rest.look_ahead(most);
+            let pc = cpu.pc;
+            cpu.instruction(rest);
+            // Every loop goes back somewhere.
+            if cpu.pc <= pc {
+                wait.look(cpu, rest, end);
+            }
+        }
+        while rest.now < end {
+            rest.look_ahead(1);
+            cpu.cycle(rest);
+        }
+    }
+
+    /// One cycle, with the S-DSP in step.
+    fn exact_cycle(&mut self) {
+        // It uses the memory first in each cycle.
+        self.rest.finish();
+        self.rest.catch_up_to(self.rest.now + 1);
+        self.cpu.cycle(&mut self.rest);
     }
 
     /// The main processor reads one of the four ports.
     pub fn read_port(&mut self, port: u32, clock: u64) -> u8 {
-        self.catch_up(clock);
+        self.run_to(clock);
         self.rest.to_main[port as usize & 3]
     }
 
     /// The main processor writes one.
     pub fn write_port(&mut self, port: u32, value: u8, clock: u64) {
-        self.catch_up(clock);
+        self.run_to(clock);
         self.rest.to_sound[port as usize & 3] = value;
     }
 
@@ -229,7 +291,8 @@ impl Sound {
         self.cpu.reset(at);
     }
 
-    /// What was made since [`Sound::clear_samples`], left and right in turn.
+    /// What was made since [`Sound::clear_samples`], left and right in turn. It is all there after
+    /// [`Sound::catch_up`].
     #[must_use]
     pub fn samples(&self) -> &[i16] {
         &self.rest.samples
@@ -246,21 +309,44 @@ fn boot_vector() -> u16 {
 }
 
 impl Rest {
+    #[inline(never)]
     fn read_register(&mut self, address: u16) -> u8 {
         match address {
             0xF2 => self.dsp_address,
-            0xF3 => self.dsp.read(self.dsp_address),
+            0xF3 => {
+                if Dsp::is_status(self.dsp_address) {
+                    self.catch_up_to(self.now + 1);
+                    self.changed = true;
+                }
+                self.dsp.read(self.dsp_address)
+            }
             0xF4..=0xF7 => self.to_sound[usize::from(address - 0xF4)],
             // They act as memory.
             0xF8 | 0xF9 => self.ram[usize::from(address)],
-            0xFD..=0xFF => self.timers[usize::from(address - 0xFD)].read(self.now),
+            0xFD..=0xFF => {
+                let timer = address - 0xFD;
+                let value = self.timers[usize::from(timer)].read(self.now);
+                // Reading clears it.
+                self.changed |= value != 0;
+                self.timers_read |= 1 << timer;
+                value
+            }
             // The others can only be written.
             _ => 0,
         }
     }
 
+    #[inline(never)]
     fn write_register(&mut self, address: u16, value: u8) {
         let now = self.now;
+        self.changed |= match address {
+            0xF2 => self.dsp_address != value,
+            0xF3 => self.dsp.write_matters(self.dsp_address, value),
+            0xF4..=0xF7 => self.to_main[usize::from(address - 0xF4)] != value,
+            // They act as memory.
+            0xF8 | 0xF9 => false,
+            _ => true,
+        };
         match address {
             0xF0 => {
                 self.test = value;
@@ -280,7 +366,13 @@ impl Rest {
                 self.boot = value & 0x80 != 0;
             }
             0xF2 => self.dsp_address = value,
-            0xF3 => self.dsp.write(self.dsp_address, value),
+            0xF3 if self.dsp.write_matters(self.dsp_address, value) => {
+                self.catch_up_to(now + 1);
+                self.dsp.write(self.dsp_address, value);
+                if Dsp::decides_access(self.dsp_address) {
+                    self.late.forget();
+                }
+            }
             0xF4..=0xF7 => self.to_main[usize::from(address - 0xF4)] = value,
             0xFA..=0xFC => self.timers[usize::from(address - 0xFA)].set_target(value, now),
             _ => {}
@@ -288,29 +380,43 @@ impl Rest {
     }
 }
 
+/// Each call is one cycle.
 impl Bus for Rest {
-    #[inline]
+    #[inline(always)]
     fn read(&mut self, address: u16) -> u8 {
-        match address {
+        if self.late.is_written(address) {
+            self.before_read(address);
+        }
+        let value = match address {
             0xF0..=0xFF => self.read_register(address),
             0xFFC0.. if self.boot => boot::PROGRAM[usize::from(address - 0xFFC0)],
             _ => self.ram[usize::from(address)],
-        }
+        };
+        self.now += 1;
+        value
     }
 
-    #[inline]
+    #[inline(always)]
     fn write(&mut self, address: u16, value: u8) {
         // Writes to the ports and behind the boot program go to the memory too.
         if self.test & 0x02 != 0 {
-            self.ram[usize::from(address)] = value;
+            if self.late.is_used(address) {
+                self.before_write(address, value);
+            }
+            let byte = &mut self.ram[usize::from(address)];
+            self.changed |= *byte != value;
+            *byte = value;
         }
         if let 0xF0..=0xFF = address {
             self.write_register(address, value);
         }
+        self.now += 1;
     }
 
-    #[inline]
-    fn idle(&mut self) {}
+    #[inline(always)]
+    fn idle(&mut self) {
+        self.now += 1;
+    }
 }
 
 #[cfg(test)]
@@ -438,6 +544,10 @@ mod tests {
                 }
             }
             assert_eq!(often.read(3), late.read(3), "{step}");
+            // The S-DSP is only behind until the sound is used.
+            for main in [&mut often, &mut late] {
+                main.sound.catch_up(main.clock);
+            }
             assert_eq!(often.sound.samples(), late.sound.samples(), "{step}");
             sounds[usize::from(often.sound.samples().iter().any(|&sample| sample != 0))] = true;
             often.sound.clear_samples();
@@ -448,6 +558,137 @@ mod tests {
         assert_eq!(often.sound.rest.dsp, late.sound.rest.dsp);
         assert_eq!(often.sound.rest.now, late.sound.rest.now);
         assert!(sounds[1], "the voice is not heard, so this tests less than it says");
+    }
+
+    fn random(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    /// A program that does what music programs do, again and again, from $0400 on. It waits for
+    /// timers and for port 0, plays, uses the echo's memory, and changes itself.
+    fn music(seed: &mut u64) -> Vec<u8> {
+        let mut program = vec![0x8F, 0x03, 0xFA, 0x8F, 0x20, 0xFB, 0x8F, 0x09, 0xFC];
+        program.extend([0x8F, 0x07, 0xF1]); // all timers are on
+        program.extend([0x8F, 0x6C, 0xF2, 0x8F, (random(seed) as u8) & 0x3F, 0xF3]); // FLG
+        // The directory is at $3000, and the blocks are somewhere after it.
+        program.extend([0x8F, 0x5D, 0xF2, 0x8F, 0x30, 0xF3]);
+        let start = 0x0400 + program.len() as u16;
+        for _ in 0..4 + random(seed) % 12 {
+            let [a, b, c, d, ..] = random(seed).to_le_bytes();
+            let timer = 0xFD + a % 3;
+            match random(seed) % 14 {
+                // A wait for a timer: mov y, timer; beq back
+                0 | 1 => program.extend([0xEB, timer, 0xF0, 0xFC]),
+                // The same, and it writes the same value each time, or calls something.
+                2 => program.extend([0x8F, b, 0x20, 0xE4, timer, 0xF0, 0xF9]),
+                3 => program.extend([0x3F, 0x00, 0x03, 0xE4, timer, 0xF0, 0xF9]),
+                // A wait for another value in port 0, which is also shown in port 1
+                4 => program.extend([0xE4, 0xF4, 0xC4, 0xF5, 0x64, 0x22, 0xF0, 0xF8, 0xC4, 0x22]),
+                // Registers of the S-DSP: any, and those that decide what it reads
+                5 | 6 => program.extend([0x8F, a & 0x7F, 0xF2, 0x8F, b, 0xF3]),
+                7 => {
+                    let register =
+                        [0x04, 0x13, 0x22, 0x33, 0x4C, 0x4C, 0x6D, 0x7D][usize::from(a % 8)];
+                    let value = if register == 0x7D { b & 1 } else { b };
+                    program.extend([0x8F, register, 0xF2, 0x8F, value, 0xF3]);
+                }
+                // A read of one, which goes to port 2
+                8 => program.extend([0x8F, [0x7C, 0x08, 0x19, a][usize::from(b % 4)], 0xF2]),
+                9 => program.extend([0xE4, 0xF3, 0xC4, 0xF6]),
+                // Memory that the chip may use is added to, written and read
+                10 => program.extend([0x60, 0x85, a, b, 0xC5, a, if b < 0x10 { 0x30 } else { b }]),
+                // A count: mov x, #a; dec x; bne back
+                11 => program.extend([0xCD, a, 0x1D, 0xD0, 0xFD]),
+                // It changes the number of the next instruction: inc !here; mov $24, #n
+                12 => {
+                    let [low, high] = (0x0404 + program.len() as u16).to_le_bytes();
+                    program.extend([0xAC, low, high, 0x8F, c, 0x24]);
+                }
+                // A timer is set up again, and a division
+                _ => program.extend([0x8F, d, 0xFA + a % 3, 0xCD, 0x07, 0x9E]),
+            }
+        }
+        let [low, high] = start.to_le_bytes();
+        program.extend([0x5F, low, high]);
+        program
+    }
+
+    #[test]
+    fn being_behind_whole_instructions_and_passed_waits_are_the_same_as_each_cycle() {
+        let mut seed = 0x0123_4567_89AB_CDEF;
+        let (mut heard, mut passed, mut behind) = (0, 0, 0);
+        for run in 0..120 {
+            let video = if run % 2 == 0 { Video::Ntsc } else { Video::Pal };
+            let mut fast = Sound::new(video);
+            // Blocks of samples that loop, with their directory, and a subroutine that only returns
+            for (at, byte) in fast.rest.ram[0x3000..].iter_mut().enumerate() {
+                *byte = match at {
+                    0..0x400 if at % 2 == 1 => 0x40 + (at >> 6) as u8,
+                    _ => random(&mut seed) as u8,
+                };
+            }
+            fast.rest.ram[0x0300] = 0x6F;
+            let program = music(&mut seed);
+            fast.start(&program, 0x0400);
+            for register in [0x0C, 0x1C, 0x2C, 0x3C, 0x00, 0x11, 0x20, 0x31] {
+                fast.rest.dsp.write(register, 0x7F);
+            }
+            for voice in 0..8 {
+                fast.rest.dsp.write(voice << 4 | 3, 0x0F & random(&mut seed) as u8);
+                fast.rest.dsp.write(voice << 4 | 7, 0x7F);
+            }
+            fast.rest.dsp.write(0x6C, 0x00);
+            fast.rest.dsp.write(0x4C, 0xFF);
+            let mut exact = fast.clone();
+            exact.set_exact(true);
+            let mut clock = 0;
+            for step in 0..60 {
+                clock += match random(&mut seed) % 4 {
+                    0 => random(&mut seed) % 100,
+                    1 => random(&mut seed) % 5_000,
+                    _ => random(&mut seed) % 100_000,
+                };
+                let what = format!("run {run}, step {step}: {program:02X?}");
+                let [port, value, kind, ..] = random(&mut seed).to_le_bytes();
+                let sounds = [&mut fast, &mut exact];
+                let seen = sounds.map(|sound| {
+                    let seen = sound.read_port(port.into(), clock);
+                    if kind % 2 == 0 {
+                        sound.write_port((port >> 4).into(), value, clock);
+                    }
+                    seen
+                });
+                assert_eq!(seen[0], seen[1], "{what}");
+                assert_eq!(fast.cpu, exact.cpu, "{what}");
+                assert_eq!(fast.rest.now, exact.rest.now, "{what}");
+                behind += u32::from(!fast.rest.late.is_at(fast.rest.now));
+                if step % 8 == 7 {
+                    let states = [&mut fast, &mut exact].map(|sound| {
+                        sound.catch_up(clock);
+                        let mut io = StateIo::save();
+                        sound.state(&mut io);
+                        io.into_bytes()
+                    });
+                    assert!(states[0] == states[1], "the states differ: {what}");
+                    assert_eq!(fast.samples(), exact.samples(), "{what}");
+                    heard += u32::from(fast.samples().iter().any(|&sample| sample != 0));
+                    fast.clear_samples();
+                    exact.clear_samples();
+                    if kind % 8 == 0 {
+                        // What was found ahead is not in a state.
+                        let mut io = StateIo::load(states[0].clone());
+                        fast.state(&mut io);
+                        assert_eq!(io.failed(), None, "{what}");
+                    }
+                }
+            }
+            passed += fast.rest.passed;
+        }
+        assert!(heard > 300 && behind > 3_000, "heard {heard} times, and {behind} times behind");
+        assert!(passed > 1_000_000, "only {passed} cycles were passed");
     }
 
     #[test]
@@ -473,12 +714,12 @@ mod tests {
             sound.rest.ram[0x300..0x302].copy_from_slice(&[0x2F, 0xFE]);
             sound.rest.ram[0x200..0x202].copy_from_slice(&[0xE4, 0xFD + timer as u8]);
             sound.cpu = Spc700::new(0x300);
-            (0..wait).for_each(|_| sound.cycle());
+            (0..wait).for_each(|_| sound.exact_cycle());
             sound.cpu = Spc700::new(0x200);
-            sound.cycle();
-            sound.cycle();
+            sound.exact_cycle();
+            sound.exact_cycle();
             let step = sound.rest.dsp.next_step();
-            sound.cycle();
+            sound.exact_cycle();
             (sound.cpu.a != 0).then_some((wait + 2, step))
         })
     }

@@ -198,13 +198,16 @@ BW-RAM's speed is twice as fast as the main processor's.
 
 ## How the core uses it
 
-- **Registers, I-RAM and BW-RAM** are run up to the clock of each access, by the main processor or DMA.
+- **For registers, I-RAM and BW-RAM,** the chip runs up to the clock of each access, by the main processor or DMA. Only reads while
+  its program waits do not need that.
 - **The ROM** is read without running the chip. Only `$2220` to `$2223` matter for it, and only the main
   processor writes them. The four bytes of the vectors are different: the chip runs up to the clock first.
 - **At its next event and at the end of the frame,** it also catches up.
 - **What costs nothing:** when the chip is in reset, waits, or stopped with `STP`, its processor does nothing.
-  In `WAI`, time passes at once, up to its next interrupt or the time that has to be reached. **A loop that
-  asks for something in memory again and again is run in full.**
+  In `WAI`, time passes at once, up to its next interrupt or the time that has to be reached.
+- **A loop that only waits is passed too.** When its processor goes back and is exactly as it was, has written
+  nothing, and read nothing that changes by itself, it does the same again. This ends with any write from
+  outside, and before the timer's next flag (`waiting.rs`).
 
 ## What is a guess, and what is not there
 

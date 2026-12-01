@@ -290,6 +290,11 @@ access. `tests/same.rs` compares both, with random accesses at random times, ran
 consoles, and copies in the middle of a line. The picture, all that a program can read and the state of the
 chips have to be the same. `status.md` has [what was compared in games](../status.md#the-console).
 
+**A line that has not changed is not drawn again.** For each whole line, the PPU remembers the registers, the objects, and the parts of VRAM
+that it was drawn from. VRAM and CGRAM remember when they last changed. If all of it is as it was, the line in the last picture is
+right. Interlaced pictures always draw theirs, and a loaded state forgets all of them (`unchanged.rs`). A test
+compares this with the exact way.
+
 **Frames can be left out.** The picture can stay as it is while the chips do all that a program can see, such
 as finding objects for STAT77. The core does not use this yet.
 

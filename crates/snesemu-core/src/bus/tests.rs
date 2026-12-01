@@ -795,7 +795,9 @@ fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
             let address = page << PAGE_BITS;
             assert!(!matches!(place, Place::Rom(_) | Place::Ram(_)), "{kind:02X}: {address:06X}");
         }
-        assert!(bus.places.contains(&Place::Chip));
+        let is_chips =
+            |place: &Place| matches!(place, Place::Chip | Place::ChipRom(_) | Place::ChipRam(_));
+        assert!(bus.places.iter().any(is_chips));
         // The Cx4 has all of the cartridge's addresses, and says itself where nothing is.
         assert_eq!(bus.places.contains(&Place::Open), kind != 0xF3, "{kind:02X}");
     }
@@ -805,5 +807,232 @@ fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
 fn a_game_without_a_chip_has_no_time_for_one() {
     let bus = bus();
     assert!(bus.chip.is_none() && bus.chip_at == NEVER);
-    assert!(!bus.places.contains(&Place::Chip));
+    let is_chips =
+        |place: &Place| matches!(place, Place::Chip | Place::ChipRom(_) | Place::ChipRam(_));
+    assert!(!bus.places.iter().any(is_chips));
+}
+
+/// The kinds of cartridges whose chip has everything: the kind, the kind below it, the size, registers
+/// that are written with any value, and others that start something.
+type Kind = (u8, u8, usize, std::ops::Range<u32>, &'static [u32]);
+
+const BEHIND_CHIPS: [Kind; 6] = [
+    (0xF3, 0x10, 0x10_0000, 0x7F40..0x7F60, &[0x7F47, 0x7F48, 0x7F4F, 0x7F53]),
+    (0x15, 0, 0x10_0000, 0x3000..0x3040, &[0x303A, 0x303A, 0x301F, 0x301F, 0x3030]),
+    (0x15, 0, 0x18_0000, 0x3000..0x3040, &[0x303A, 0x303A, 0x301F, 0x301F, 0x3030]),
+    (0x35, 0, 0x18_0000, 0x2200..0x2240, &[0x2220, 0x2221, 0x2222, 0x2223]),
+    (0x45, 0, 0x18_0000, 0x4800..0x4808, &[0x4804, 0x4805, 0x4806, 0x4807]),
+    (0xF5, 0, 0x30_0000, 0x4830..0x4834, &[0x4830, 0x4831, 0x4832, 0x4833]),
+];
+
+/// Numbers that look random, below a limit.
+fn numbers(mut seed: u32) -> impl FnMut(u32) -> u32 {
+    move |below| {
+        seed = seed.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+        (seed >> 8) % below
+    }
+}
+
+#[test]
+fn what_is_read_and_written_without_the_chip_is_what_the_chip_gives() {
+    for (kind, sub, size, registers, starts) in BEHIND_CHIPS {
+        let mut file = rom(size, Map::LoRom, kind, 5);
+        file[0x7FBF] = sub;
+        let mut random = numbers(size as u32 + u32::from(kind));
+        // Code, so that the chips do something for longer.
+        file[0x1_0000..0x9_0000].fill_with(|| random(256) as u8 | 1);
+        let mut bus = bus_of(&file, Video::Ntsc);
+        // How often the chip was not asked, and how often it was asked for the same kind of place.
+        let mut direct = [0; 2];
+        let mut asked = [0; 2];
+        let mut found = 0;
+        for _ in 0..6000 {
+            match random(4) {
+                0 => set(
+                    &mut bus,
+                    registers.start + random(registers.len() as u32),
+                    random(256) as u8,
+                ),
+                1 => set(&mut bus, starts[random(starts.len() as u32) as usize], random(256) as u8),
+                _ => {}
+            }
+            bus.clock += u64::from(random(60));
+            bus.pause_dma();
+            for _ in 0..4 {
+                let page = random(PAGES as u32);
+                let address = page << PAGE_BITS | random(1 << PAGE_BITS);
+                if bus.places[page as usize] == Place::ChipNew {
+                    bus.load(page << PAGE_BITS);
+                    found += 1;
+                }
+                let (which, plain) = match bus.places[page as usize] {
+                    Place::ChipRom(_) => (0, bus.chip_left.rom),
+                    Place::ChipRam(_) => (1, bus.chip_left.ram),
+                    _ => continue,
+                };
+                let counts = if plain { &mut direct } else { &mut asked };
+                counts[which] += 1;
+                let mut chip = bus.chip.clone().unwrap();
+                let mut ram = bus.cartridge.ram_mut().to_vec();
+                let (clock, writes) = (bus.clock, random(2) != 0);
+                if writes {
+                    chip.write(address, 0x5A, clock, &file, &mut ram);
+                    bus.store(address, 0x5A);
+                }
+                let given = chip.read(address, clock, &file, &mut ram).unwrap_or(bus.open_bus);
+                assert_eq!(bus.load(address), given, "{kind:02X}: {address:06X}");
+                // Nothing else is different either.
+                chip.run_to(clock, &file, &mut ram);
+                bus.run_chip();
+                assert!(bus.chip.as_ref() == Some(&chip), "{kind:02X}: {address:06X}");
+                assert!(bus.cartridge.ram_mut() == ram, "{kind:02X}: {address:06X}");
+            }
+        }
+        assert!(direct[0] > 1000, "{kind:02X}: {direct:?}");
+        assert!(found > 1000 || matches!(kind, 0xF3 | 0x15), "{kind:02X}: {found}");
+        // These can take the ROM or the RAM, and have something to write to.
+        assert!(!matches!(kind, 0xF3 | 0x15) || asked[0] > 100, "{kind:02X}: {asked:?}");
+        assert!(kind != 0x15 || direct[1] > 100 && asked[1] > 100, "{direct:?}, {asked:?}");
+    }
+}
+
+#[test]
+fn a_chip_that_is_left_alone_gives_the_same_as_one_that_runs_before_each_access() {
+    for (kind, sub, size, registers, starts) in BEHIND_CHIPS {
+        let mut random = numbers(size as u32 + 7 * u32::from(kind));
+        let mut file = rom(size, Map::LoRom, kind, 5);
+        file[0x7FBF] = sub;
+        let code = &mut file[..0x7F00];
+        if kind == 0x35 {
+            // It waits for the main processor, then counts and tells it, and so on.
+            let wait = [0xAD, 0, 0x30, 0xF0, 0xFB, 0xEE, 1, 0x30, 0xA9, 0x81, 0x8D, 0x09, 0x22];
+            code[..4].copy_from_slice(&[0xA9, 0xFF, 0x8D, 0x2A]);
+            code[4..7].copy_from_slice(&[0x22, 0x80, 0x00]);
+            code[7..20].copy_from_slice(&wait);
+            code[20..22].copy_from_slice(&[0x80, 0xF1]);
+        } else {
+            // No STOP at first, so that a Super FX runs for long.
+            code.fill_with(|| random(255) as u8 + 1);
+            code.iter_mut().step_by(301).for_each(|byte| *byte = 0);
+        }
+        let mut exact = bus_of(&file, Video::Ntsc);
+        for (address, value) in [
+            (0x2203, 0x00),
+            (0x2204, 0x80),
+            (0x2229, 0xFF),
+            (0x2226, 0x80),
+            (0x2201, 0xA0),
+            (0x2200, 0x00),
+        ] {
+            if kind == 0x35 {
+                set(&mut exact, address, value);
+            }
+        }
+        let mut other = exact.clone();
+        let (mut interrupts, mut late) = (0, 0);
+        for _ in 0..8000 {
+            let clocks = [1, 8, 60, 3000][random(4) as usize];
+            let clocks = u64::from(1 + random(clocks));
+            let (address, value) = match (random(32), kind) {
+                (0, 0x35) => (0x2202, Some(0x80)),
+                (1, 0x35) => (0x3000, Some(random(2) as u8)),
+                (0, 0x15) => {
+                    (registers.start + random(registers.len() as u32), Some(random(256) as u8))
+                }
+                // It has the ROM and the RAM, without any prefixes that were left.
+                (1, 0x15) => (0x303A, Some(random(256) as u8 | 0x18)),
+                (2 | 3, 0x15) => (0x301F, Some(0x80 + random(0x7F) as u8)),
+                (0, _) => (starts[random(starts.len() as u32) as usize], Some(random(256) as u8)),
+                (4..=12, 0x15) => (0x3030, None),
+                (13, 0x15) => (0x3031, None),
+                (14, 0x15) => (0x3037, Some(random(2) as u8 * 0x20)),
+                (4..=12, 0x35) => ([0x2300, 0x3001, 0x6000, 0xFFEE][random(4) as usize], None),
+                _ => (random(1 << 22) | 0x8000, None),
+            };
+            let does = |bus: &mut Bus| {
+                let read = match value {
+                    Some(value) => {
+                        bus.store(address, value);
+                        None
+                    }
+                    None => Some(bus.load(address)),
+                };
+                bus.sync();
+                (read, bus.clock)
+            };
+            for bus in [&mut exact, &mut other] {
+                bus.clock += clocks;
+                bus.pause_dma();
+            }
+            exact.run_chip();
+            assert_eq!(exact.interrupts(), other.interrupts(), "{kind:02X}: {}", exact.clock);
+            late += u32::from(exact.chip != other.chip);
+            assert_eq!(does(&mut exact), does(&mut other), "{kind:02X}: {address:06X} {value:?}");
+            interrupts += u32::from(exact.chip_irq);
+            if random(20) == 0 {
+                other.run_chip();
+                assert!(exact.chip == other.chip, "{kind:02X}: {}", exact.clock);
+                assert!(exact.cartridge.ram_mut() == other.cartridge.ram_mut());
+            }
+        }
+        println!("{kind:02X}: {interrupts} with an interrupt, {late} late or ahead");
+        assert!(
+            !matches!(kind, 0x15 | 0x35) || interrupts > 100 && late > 1000,
+            "{interrupts} {late}"
+        );
+    }
+}
+
+#[test]
+fn two_bytes_of_the_program_are_read_as_one_after_the_other_also_when_something_is_due() {
+    let data: Vec<u8> = (0..0x8000_u32).map(|at| ((at * 0x9D) >> 3) as u8).collect();
+    let mut bus = bus_with(&data, Video::Ntsc);
+    // Each line, an HDMA from the ROM changes main memory where a program can be.
+    set_channel(&mut bus, 7, &[0x00, 0x80, 0x00, 0x80, 0x01]);
+    set(&mut bus, 0x420C, 0x80);
+    set(&mut bus, 0x4207, 0x50);
+    set(&mut bus, 0x4200, 0xB0);
+    let (mut seed, mut changed, mut at_once) = (1_u32, 0, 0);
+    let mut random = |below: u32| {
+        seed = seed.wrapping_mul(0x915F_77F5).wrapping_add(0x3C6E_F35F);
+        (seed >> 12) % below
+    };
+    for _ in 0..12_000 {
+        if random(8) == 0 {
+            set(&mut bus, 0x420D, random(2) as u8);
+        }
+        if random(50) == 0 {
+            // A DMA to main memory, which starts after one more cycle.
+            set_channel(&mut bus, 0, &[0x00, 0x80, random(256) as u8, 0x80, 0x01, 8, 0]);
+            set(&mut bus, 0x420B, 0x01);
+        }
+        // Where both can change it, the start of memory, the ROM, all else, and the ends of pages.
+        let port = bus.main_address;
+        let address = match random(6) {
+            0 | 1 => 0x7E_0000 + port.saturating_sub(random(3)) % 0xFFFF,
+            2 => random(0x2000),
+            3 => [0x00_8000, 0x80_8000][random(2) as usize] + random(0x8000),
+            4 => random(0x800) << 13 | 0x1FFF,
+            _ => [0x00_4016, 0x00_4210, 0x00_5000, 0x7F_FFFE][random(4) as usize],
+        };
+        let high = address & 0xFF_0000 | (address + 1) & 0xFFFF;
+        let mut one = bus.clone();
+        let in_memory = (address >> 16 == 0x7E).then_some(address as usize & 0xFFFF);
+        let was = in_memory.map(|at| [bus.main[at], bus.main[at + 1]]);
+        let is_plain =
+            matches!(bus.places[(address >> PAGE_BITS) as usize], Place::Main(_) | Place::Rom(_));
+        let quiet = bus.clock + bus.clocks(address) < bus.next;
+        at_once += u32::from(is_plain && quiet && address & OFFSET != OFFSET);
+        let bytes = [one.read(address), one.read(high)];
+        changed += u32::from(was.is_some_and(|was| was != bytes));
+        assert_eq!(bus.read_program(address, high).to_le_bytes(), bytes, "{address:06X}");
+        assert_eq!((bus.clock, bus.cycles, bus.open_bus), (one.clock, one.cycles, one.open_bus));
+        assert_eq!((bus.next, bus.event, bus.frames), (one.next, one.event, one.frames));
+        assert_eq!((bus.nmi_flag, bus.irq_flag), (one.nmi_flag, one.irq_flag));
+        assert_eq!((&bus.dma, bus.main_address), (&one.dma, one.main_address));
+        assert!(bus.main == one.main, "{address:06X}");
+        (0..random(6)).for_each(|_| bus.idle());
+    }
+    // There were many of both kinds, and some bytes changed before they were read.
+    assert!(changed > 20 && at_once > 3000, "{changed} {at_once}");
 }

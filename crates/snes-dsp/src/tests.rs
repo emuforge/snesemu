@@ -192,16 +192,19 @@ fn most_samples_of_a_playing_chip_are_made_in_blocks() {
 
 /// Checks [`Dsp::access`] for some time, and gives how many pages it said in each set.
 fn check_access(dsp: &Dsp, ram: &Ram, samples: u32, what: &str) -> [u32; 2] {
-    let Access { reads, writes } = dsp.access(ram, samples);
+    let access = dsp.access(ram, samples);
+    let Access { reads, writes, .. } = access;
     let (mut dsp, mut ram) = (dsp.clone(), ram.clone());
     let mut recorder = Recorder { ram: &mut ram, reads: Vec::new(), writes: Vec::new() };
     for step in 0..samples * 32 {
         dsp.exact_step(&mut recorder);
         for address in recorder.reads.drain(..) {
             assert!(reads.contains(address), "{what}: step {step} reads {address:04X}");
+            assert!(access.uses(address), "{what}: step {step} reads byte {address:04X}");
         }
         for address in recorder.writes.drain(..) {
             assert!(writes.contains(address), "{what}: step {step} writes {address:04X}");
+            assert!(access.changes(address), "{what}: step {step} writes byte {address:04X}");
         }
     }
     [reads, writes].map(|pages| pages.0.iter().map(|bits| bits.count_ones()).sum())
@@ -253,14 +256,14 @@ fn access_stays_true_when_other_pages_are_written() {
             write(&mut random, &mut dsp);
             (0..random.below(100)).for_each(|_| _ = dsp.step(&mut ram));
             let samples = 1 + random.below(40);
-            let Access { reads, writes } = dsp.access(&ram, samples);
-            if reads == Pages::ALL {
+            let access = dsp.access(&ram, samples);
+            if access.reads == Pages::ALL {
                 continue;
             }
             used += 1;
             let (mut late, mut late_ram) = (dsp.clone(), ram.clone());
             for address in 0..=0xFFFF {
-                if !reads.contains(address) && !writes.contains(address) {
+                if !access.uses(address) {
                     late_ram[usize::from(address)] = random.byte();
                 }
             }
@@ -271,7 +274,7 @@ fn access_stays_true_when_other_pages_are_written() {
             let what = format!("seed {seed}, part {part}, {steps} steps");
             assert_eq!(late, dsp, "{what}");
             assert_eq!(late_sound, sound, "{what}");
-            for address in (0..=0xFFFF).filter(|&address| writes.contains(address)) {
+            for address in (0..=0xFFFF).filter(|&address| access.changes(address)) {
                 let at = usize::from(address);
                 assert_eq!(late_ram[at], ram[at], "{what}, {address:04X}");
             }
@@ -451,4 +454,69 @@ fn the_layout_of_a_state_is_the_one_of_its_version() {
     let mut io = StateIo::probe();
     Dsp::new().state(&mut io);
     assert_eq!(io.shape_hash(), 3932490941141331536, "{}", io.shape());
+}
+
+#[test]
+fn access_stays_true_when_a_register_that_does_not_decide_it_is_written() {
+    let mut random = Random(0x0BAD_CAFE_1357_2468);
+    let (mut used, mut written) = (0, 0);
+    for seed in 0..1500 {
+        let mut ram = ram(&mut random);
+        let mut dsp = busy(&mut random, &mut ram);
+        for part in 0..4 {
+            write(&mut random, &mut dsp);
+            (0..random.below(100)).for_each(|_| _ = dsp.step(&mut ram));
+            let samples = 1 + random.below(64);
+            let access = dsp.access(&ram, samples);
+            if access.reads == Pages::ALL {
+                continue;
+            }
+            used += 1;
+            let mut recorder = Recorder { ram: &mut ram, reads: Vec::new(), writes: Vec::new() };
+            for step in 0..samples * 32 {
+                let (register, value) = (random.byte() & 0x7F, random.byte());
+                if random.one_in(20) && !Dsp::decides_access(register) {
+                    dsp.write(register, value);
+                    written += 1;
+                }
+                dsp.exact_step(&mut recorder);
+                let what = format!("seed {seed}, part {part}, step {step}");
+                for address in recorder.reads.drain(..) {
+                    assert!(access.uses(address), "{what} reads {address:04X}");
+                }
+                for address in recorder.writes.drain(..) {
+                    assert!(access.changes(address), "{what} writes {address:04X}");
+                }
+            }
+        }
+    }
+    assert!(used > 500 && written > 10_000, "only {used} times, with {written} writes");
+}
+
+#[test]
+fn a_write_that_does_not_matter_changes_nothing_and_only_status_registers_change_by_themselves() {
+    let mut random = Random(0x1122_3344_5566_7788);
+    let mut same = 0;
+    for _ in 0..400 {
+        let mut ram = ram(&mut random);
+        let mut dsp = busy(&mut random, &mut ram);
+        for _ in 0..40 {
+            let register = random.byte();
+            let value = if random.one_in(4) { random.byte() } else { dsp.read(register) };
+            // Being behind does not change the answer.
+            let (matters, before) = (dsp.write_matters(register, value), dsp.clone());
+            (0..random.below(200)).for_each(|_| _ = dsp.step(&mut ram));
+            assert_eq!(dsp.write_matters(register, value), matters, "{register:02X}");
+            for register in (0..0x80).filter(|&register| !Dsp::is_status(register)) {
+                assert_eq!(dsp.read(register), before.read(register), "{register:02X}");
+            }
+            let before = dsp.clone();
+            dsp.write(register, value);
+            if !matters {
+                assert_eq!(dsp, before, "{register:02X}");
+                same += 1;
+            }
+        }
+    }
+    assert!(same > 1000, "only {same} did not matter");
 }
