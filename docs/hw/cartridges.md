@@ -38,8 +38,9 @@ processor sees it at `$00:FFC0`. ExHiROM's is 4 MB further on. The last 32 bytes
 | `$1E-$1F` | `$FFDE` | the checksum | one of the signs below |
 | `$3C-$3D` | `$FFFC` | the address at which the processor starts | one of the signs below |
 
-**PAL countries** are codes `$02` to `$0C` and `$11`. All others are NTSC, with Brazil. Codes that are not
-known are taken for NTSC, which is a guess.
+**PAL countries** are codes `$02` to `$0C`, `$11` and `$12`. All others are NTSC, with Brazil. Codes that are not
+known are taken for NTSC, which is a guess. fullsnes does not say what `$12` is. Here it is PAL: *Tintin in Tibet*
+(in English, Spanish and Swedish) has it, and says on an NTSC console that it is only for PAL.
 
 ## Which map it is
 

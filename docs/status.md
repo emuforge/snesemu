@@ -53,6 +53,9 @@ with sound more than 20% lower. Nobody looked into the rest. The pictures of the
 **These were seen, and not looked into:**
 
 - *Emit Vol. 2* and *Daibakushou Jinsei Gekijou: Ooedo Nikki* make no sound in 2,400 frames.
+- *Kishin Douji Zenki: Tenchi Meidou* shows no picture. After its upload, the game writes `$10` to port 1 again and again. The sound
+  program clears the ports in a loop (`$F1` = `$31`) and reads all four 5 to 14 cycles later. Port 1 is always `$10` again by then, and neither side goes
+  on. It was the same in four builds from `ece0887` to `a7205b4`. What went wrong before this is not known.
 - *Kawa no Nushi Tsuri 2* showed only 15 different pictures in 3,600 frames, in an earlier build.
 - *Star Fox* and *Vortex* show many more pictures if reading the lower byte of the Super FX's status also ends its interrupt. **No document
   says that, so it is not done.**

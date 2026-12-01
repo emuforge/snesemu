@@ -518,10 +518,11 @@ fn super_fx_ram(rom: &[u8], map: Map) -> usize {
 }
 
 /// The video standard for a country code (fullsnes, "SNES Cartridge ROM Header"). Brazil's has
-/// NTSC's timing. Those that are not known are taken for NTSC, which is a guess.
+/// NTSC's timing. fullsnes has 12 as "Other variation (?)". It is PAL here, as Tintin in Tibet has
+/// it, and only runs on a PAL console. Others that are not known are taken for NTSC, which is a guess.
 fn video(country: u8) -> Video {
     match country {
-        0x02..=0x0C | 0x11 => Video::Pal,
+        0x02..=0x0C | 0x11 | 0x12 => Video::Pal,
         _ => Video::Ntsc,
     }
 }
@@ -698,6 +699,19 @@ pub(crate) mod tests {
             rom[header - 0xE..header - 0xA].copy_from_slice(code);
             rom[header + 0x1A] = maker;
             assert_eq!(Cartridge::load(&rom).map(|c| c.map()), Ok(map), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_country_says_which_console_it_is() {
+        // fullsnes' table. 12 has a question mark there, and the one game that is known to have it
+        // refuses to run on an NTSC console.
+        for country in 0..=0xFF {
+            let pal = matches!(country, 0x02..=0x0C | 0x11 | 0x12);
+            let mut rom = rom(MB, Map::LoRom, 0, 0);
+            rom[0x7FD9] = country;
+            let expected = if pal { Video::Pal } else { Video::Ntsc };
+            assert_eq!(Cartridge::load(&rom).map(|c| c.video()), Ok(expected), "{country:02X}");
         }
     }
 
