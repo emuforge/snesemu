@@ -257,6 +257,29 @@ The core does the rest, in `chip.rs` and `bus.rs`:
 
 A game without a chip has no page and no event for one.
 
+### Chips from another crate
+
+The DSP-1 to DSP-4 and the ST010 run a program of their maker's. What is public is only enough for a part of the
+DSP-1. **So another crate can have these chips.** It can also have another license, as the core does not depend on it
+and does not name it. It depends on the core, and implements `NecChip` from `nec.rs`. A front end gives its
+function to `Console::load_with`.
+
+| | Who does it |
+|---|---|
+| Which chip a cartridge has, its [place](hw/dsp-1.md#where-its-registers-are), and what the battery keeps | the core |
+| What the chip does with its two registers, and with the ST010's memory | the other crate |
+
+**The other crate is asked first.** The core has its own DSP-1 for when there is none. All other chips of this kind
+are then refused by name. The chip gets the time with each access, and does its work up to then. It has no interrupt,
+so it is no event of the bus. Running it without an access changes nothing that can be seen.
+
+**A state says whose chip it has.** It has the section `NEC `, with the name and version of the chip that made it, and only goes
+into the same one. A core without the other crate has the section `DSP1` in a state of a game with a DSP-1, so that neither
+kind of state goes into the other kind of build. The tests have a made-up chip for all of this, with damaged states too.
+
+It is not a feature of the core in Cargo. A feature is turned on for a whole build when one of its crates asks for
+it. With this crate, whoever wants the chips has to name it.
+
 ## Doing nothing
 
 What [nesemu](https://github.com/emuforge/nesemu/blob/main/docs/performance.md) and

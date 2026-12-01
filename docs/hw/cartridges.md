@@ -153,13 +153,13 @@ bits are:
 
 | Upper bits | Chip | Here |
 |---|---|---|
-| 0 | a DSP. **The header does not say which of four** | the [DSP-1](dsp-1.md) is joined, in part. LoROM cartridges with RAM and at most 1 MB are refused, as only a DSP-2 or DSP-3 is on such boards in fullsnes. A DSP-4 cannot be told from a DSP-1, and is taken for one |
+| 0 | a DSP. **The header does not say which of four.** [The rest of it does](dsp-1.md#which-dsp-it-is) | the [DSP-1](dsp-1.md) is joined, in part. [Another crate](../architecture.md#chips-from-another-crate) can have all four |
 | 1 | [Super FX](super-fx.md) | joined |
 | 2 | [OBC1](obc1-and-s-rtc.md) | joined |
 | 3 | [SA-1](sa-1.md) | joined |
 | 4 | [S-DD1](s-dd1.md) | joined |
 | 5 | [S-RTC](obc1-and-s-rtc.md#the-s-rtc) | joined |
-| `$F` | the byte before the header (`$FFBF`) says which: `$00` is the [SPC7110](spc7110.md), `$01` the ST010 or ST011, `$02` the ST018, and `$10` the [Cx4](cx4.md). For the SPC7110, a kind of `$F9` says that there is a clock too | the SPC7110 and the Cx4 are joined |
+| `$F` | the byte before the header (`$FFBF`) says which: `$00` is the [SPC7110](spc7110.md), `$01` the ST010 (1 MB of ROM) or the ST011 (512 KB), as in fullsnes' table of boards, `$02` the ST018, and `$10` the [Cx4](cx4.md). For the SPC7110, a kind of `$F9` says that there is a clock too | the SPC7110 and the Cx4 are joined |
 
 **A game with a chip that is not joined is refused,** with the chip's name. [The
 architecture](../architecture.md#how-a-chip-in-a-cartridge-is-joined) says how one is joined, and what is at
@@ -169,7 +169,8 @@ the addresses for which the chip has nothing.
 
 - **ExLoROM.** The documents have no map for it.
 - **A cartridge or a data pack in a slot.** The slot is always empty.
-- **DSP-2, DSP-3, DSP-4, ST010, ST011 and ST018.**
+- **ST011 and ST018.** DSP-2, DSP-3, DSP-4 and ST010 are only there with [another crate](../architecture.md#chips-from-another-crate).
+  The DSP-1 is only there in part without it.
 - The Super Game Boy, the Satellaview and the Sufami Turbo.
 - The XBAND's modem.
 - What a board allows, such as fast access, is not checked.

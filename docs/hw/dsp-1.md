@@ -89,12 +89,12 @@ the map and by the ROM's size:
 |---|---|---|---|
 | HiROM and ExHiROM | `$00-$1F`: `$6000-$6FFF` | `$7000-$7FFF` | fullsnes |
 | LoROM, up to 1 MB, without RAM | `$30-$3F`: `$8000-$BFFF` | `$C000-$FFFF` | fullsnes, and the SNESdev Wiki |
-| LoROM, up to 1 MB, with RAM | | | **refused as "DSP-2 or DSP-3":** in fullsnes' table, only those chips are on such boards |
+| LoROM, up to 1 MB, with RAM (DSP-2 and DSP-3) | `$20-$3F`: `$8000-$BFFF` | `$20-$3F`: `$C000-$FFFF` | fullsnes |
+| the ST010's board | `$60-$67`: `$0000` | `$60-$67`: `$0001` | fullsnes, but for the last bank. Its memory is at `$68-$6F`: `$0000-$0FFF` |
 | LoROM, more than 1 MB | bank `$60`: `$0000-$3FFF` | `$4000-$7FFF` | **what games do** ([below](#the-place-that-games-showed)) |
 
-Each is also in the banks `$80` higher. **A DSP-4 is on the same boards as a DSP-1, and is taken for one.** fullsnes has *Top Gear 3000* as the
-only game with a DSP-4. In none of its three releases did the picture change after the first one. `ports.rs` also has two other layouts of
-fullsnes, which the core does not use.
+Each is also in the banks `$80` higher. `ports.rs` also has another layout of
+fullsnes (HiROM with a MAD-2), which the core does not use.
 
 ### The place that games showed
 
@@ -131,10 +131,23 @@ formats, and their equations are not described:
 Writing one of them without knowing would be invented, so it is not done. `$1F` sends out the chip's data. It
 is never answered, as that is its maker's.
 
+### Which DSP it is
+
+The header only says that there is a DSP. **The core finds out which one from the rest of the header, without a list of games:**
+
+| The cartridge | The chip | Why |
+|---|---|---|
+| LoROM, up to 1 MB, 32 KB of RAM | DSP-2 | fullsnes' table of boards |
+| LoROM, up to 1 MB, 8 KB of RAM | DSP-3 | the same |
+| LoROM, more than 512 KB and up to 1 MB, no RAM, fast ROM | DSP-4 | **a guess:** the board is the same as a DSP-1's. All three releases of *Top Gear 3000* are like this. *Pilotwings*, which has a DSP-1 on such a board, has 512 KB of slow ROM |
+| all others | DSP-1 | the same table |
+
+With other sizes of RAM, a LoROM cartridge of up to 1 MB is refused.
+
 ### What games send
 
-36 releases with a DSP were run for 2,400 frames each, with simple presses (`9b6b373`). Five are refused, with a DSP-2 or DSP-3: *Dungeon Master* (four) and
-*SD Gundam GX*. Three have a DSP-4 (above). **That leaves 28 with a DSP-1.** All of them showed more than 10 different pictures (*Super F1 Circus Gaiden*: 644, with
+36 releases with a DSP were run for 2,400 frames each, with simple presses (`9b6b373`). Five were refused then, with a DSP-2 or DSP-3: *Dungeon Master* (four) and
+*SD Gundam GX*. Three have a DSP-4, and were run with a DSP-1 then. **That leaves 28 with a DSP-1.** All of them showed more than 10 different pictures (*Super F1 Circus Gaiden*: 644, with
 `2dc121c`). The chip keeps a log of the commands it got. **Only the first missing one is certain:** what follows can be part of it.
 
 | The first missing command | Releases |
