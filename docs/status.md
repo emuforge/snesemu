@@ -36,28 +36,37 @@ Unless something else is said, each ran for 2,400 frames (40 to 48 seconds, depe
 
 ## In games
 
-**The first full sweep** (`e9b2ae5`, 2026-12-01) has 3,037 releases of 2,121 licensed retail games. Each ran for 60 of the console's seconds with
+**The newest full sweep** (`57e4283`, 2026-12-01) has 3,037 releases of 2,121 licensed retail games. Each ran for 60 of the console's seconds with
 presses that the lab makes. [Each game's result](https://emuforge.org/emulators/snesemu/compatibility/) is on the site.
 
 | How far a release got | Releases |
 |---|---|
-| **In game:** the directions change what happens, and an agent saw that the picture was of the game | 854 |
-| **Responds** to the controls, which can be in a menu | 1,417 |
-| It shows a picture | 753 |
-| Nothing: 9 were refused for a chip that is not there, and 4 ran without a picture | 13 |
+| **In game:** the directions change what happens, and an agent saw that the picture was of the game | 862 |
+| **Responds** to the controls, which can be in a menu | 1,414 |
+| It shows a picture | 758 |
+| Nothing: 2 were refused for a chip that is not there, and 1 ran without a picture | 3 |
 
-None crashed or hung. **This does not say that a game can be played,** and none is listed as playable. A sweep of the build before, with
-nearly the same games, gave the same result for each release that was in both, but for *Tintin in Tibet*. That game's country code was changed in between.
+None crashed or hung. **This does not say that a game can be played,** and none is listed as playable.
 
-Agents looked at all pictures that can be public, and at those of the 2,184 releases in which the directions did something. The main agent then looked at 84
-of the "in game" ones, chosen at random, and all were of the game. Where it was not clear, a release was left out of "in game".
+**It was compared with the first sweep** (`e9b2ae5`), which had the same releases. 3,011 gave the same result. **Each of the other 26 has a DSP, an ST010, an ST011 or an SA-1,** and what changed
+in between was in these chips (for the ST011, only why it is refused). The [speed work](performance.md) also came in between, and changed none of them: the builds from just before and after it
+gave the same frames in 82 runs of these releases and others that could have changed, with other presses than the sweep's, and up to 4,200 frames each.
 
-**These were seen:**
+**All pictures that can be public were looked at.** 6,009 of the 6,048 are the same files as in the first sweep, which agents had looked at. The main agent
+looked at the other 39, and at the 15 new pictures from releases in which the directions did something. It listed 10 of those 15 as in game, and left out
+what was not clear. The other 852 that are in game have the same picture as in the first sweep.
 
-- In this sweep, *Jumpin' Derby* had stripes in the pale parts of its pictures, and most of its text was missing. [Its cause was found
-  after it](how-it-was-made.md#a-dma-that-was-cut-off). Since then, its text can be read. The race was not looked at again.
-- In this sweep, the ground was missing in races of *Super Mario Kart* (seen in the European release) and *Battle Racers*, as the core's own DSP-1 does not
-  have the commands for it. It is there since the app and the lab have [StackBlender's chips](#chips-in-cartridges). The results are from before that.
+**What was wrong in the first sweep, and was seen to be right in this build:**
+
+- *Jumpin' Derby* had stripes, and most of its text was missing ([its cause](how-it-was-made.md#a-dma-that-was-cut-off)). Its text, menus and horse are right
+  now, and so is the race. The players of *J. League '96* were broken, and are right too.
+- The ground was missing in *Super Mario Kart* (Europe) and *Battle Racers*. It is there since the app and the lab have
+  [StackBlender's chips](#chips-in-cartridges). *Votoms* had rows of white tiles, and *Ace o Nerae!* had no court. They show their arena and court now.
+- *Dungeon Master*, *SD Gundam GX* and the two games with an ST010 were refused, and *Top Gear 3000* and its Japanese release, *The Planet's Champ*, showed no picture. All
+  show one now. **SD Gundam GX was only seen in its first menu,** and *Top Gear 3000* only in its menus, its name entry and its shop. *The
+  Planet's Champ* came to the start of a race.
+
+Pictures were looked at, and nobody has played these games.
 
 **These were seen, and not looked into:**
 
