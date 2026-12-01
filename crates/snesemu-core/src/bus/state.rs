@@ -36,7 +36,7 @@ impl Bus {
 
     /// The tags of its sections, in their order.
     pub(crate) fn tags(&self) -> Vec<[u8; 4]> {
-        let chip = self.chip.as_ref().map(super::Chip::tag);
+        let chip = self.chip.as_ref().map(super::Chip::tags).unwrap_or_default();
         [*b"BUS ", *b"CART", *b"PPU ", *b"SND "].into_iter().chain(chip).collect()
     }
 
@@ -58,6 +58,7 @@ impl Bus {
             chip: _,
             chip_at: _,
             chip_irq: _,
+            clock_written: _,
             ppu: _,
             sound: _,
             pads,

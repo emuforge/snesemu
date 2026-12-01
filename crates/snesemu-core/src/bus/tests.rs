@@ -11,7 +11,7 @@ const LINE: u64 = 1364;
 fn bus_with(data: &[u8], video: Video) -> Bus {
     let mut file = rom(0x1_0000, Map::LoRom, 0, 0);
     file[0x8000..0x8000 + data.len()].copy_from_slice(data);
-    Bus::new(Cartridge::load(&file).expect("a game"), video, 0)
+    Bus::new(Cartridge::load(&file).expect("a game"), video, 0, 0)
 }
 
 fn bus() -> Bus {
@@ -546,7 +546,7 @@ fn the_counters_can_be_latched_after_a_reset_whatever_wrio_had() {
 fn bus_with_cx4() -> (Bus, Vec<u8>) {
     let mut file = rom(0x10_0000, Map::LoRom, 0xF3, 0);
     file[0x7FBF] = 0x10;
-    (Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0), file)
+    (Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0), file)
 }
 
 #[test]
@@ -603,7 +603,7 @@ fn only_the_chip_gives_the_ram_that_it_can_still_have_to_write_to() {
     // A GSU-1 has no difference between banks $70 and $F0.
     for (kind, mask, banks) in [(0x15, 0x7F, 0x70..=0x71), (0x35, 0xFF, 0x40..=0x4F)] {
         let file = rom(0x10_0000, Map::LoRom, kind, 5);
-        let mut bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0);
+        let mut bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0);
         assert!(bus.places.iter().all(|place| !matches!(place, Place::Ram(_))));
         stop_time(&mut bus);
         set(&mut bus, 0x2226, 0x80);
@@ -616,14 +616,134 @@ fn only_the_chip_gives_the_ram_that_it_can_still_have_to_write_to() {
     }
 }
 
+/// A bus with a chip in its cartridge, and the ROM. Each byte of the ROM is another one.
+fn with_chip(map: Map, kind: u8, size: usize, ram: u8) -> (Bus, Vec<u8>) {
+    let mut file = rom(size, map, kind, ram);
+    let header = if map == Map::LoRom { 0x7FB0 } else { 0xFFB0 };
+    for (at, byte) in
+        file.iter_mut().enumerate().filter(|(at, _)| !(header..header + 80).contains(at))
+    {
+        *byte = (at ^ at >> 8 ^ at >> 16).wrapping_mul(0x9D) as u8;
+    }
+    file[header + 15] = 0;
+    (Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0), file)
+}
+
+#[test]
+fn a_dsp1_has_its_two_registers_and_leaves_the_rest_of_the_cartridge() {
+    for (map, kind, ram, data, status) in
+        [(Map::LoRom, 0x03, 0, 0x30_8000, 0x3F_FFFF), (Map::HiRom, 0x05, 3, 0x00_6000, 0x1F_7FFF)]
+    {
+        let (mut bus, _) = with_chip(map, kind, 0x10_0000, ram);
+        let mut plain = with_chip(map, if ram == 0 { 0 } else { 2 }, 0x10_0000, ram).0;
+        stop_time(&mut bus);
+        for (page, (place, plain)) in bus.places.iter().zip(&plain.places).enumerate() {
+            let address = (page << PAGE_BITS) as u32;
+            let bank = address >> 16 & 0x7F;
+            let is_its = match map {
+                Map::LoRom => (0x30..0x40).contains(&bank) && address & 0x8000 != 0,
+                _ => bank < 0x20 && address & 0xE000 == 0x6000,
+            };
+            assert_eq!(*place, if is_its { Place::Chip } else { *plain }, "{address:06X}");
+        }
+        // $4000 * $2000 / 2^15, with a wait before each transfer.
+        for value in [0x00, 0x00, 0x40, 0x00, 0x20] {
+            bus.clock += 100;
+            assert_eq!(bus.load(status) & 0x80, 0x80);
+            bus.store(data, value);
+        }
+        bus.clock += 100;
+        assert_eq!([bus.load(data), bus.load(data)], [0x00, 0x10]);
+        assert_eq!(bus.chip.as_ref().and_then(Chip::unknown), None);
+        bus.clock += 100;
+        bus.store(data, 0x02);
+        let unknown = bus.chip.as_ref().and_then(Chip::unknown).expect("a missing command");
+        assert!(unknown.starts_with("first missing command 02, not answered: 02"), "{unknown}");
+        let _ = plain.load(0);
+    }
+}
+
+#[test]
+fn a_dma_gets_what_the_sdd1_decompresses_and_an_hdma_does_not() {
+    let (mut bus, file) = with_chip(Map::LoRom, 0x43, 0x10_0000, 0);
+    stop_time(&mut bus);
+    // What the chip itself gives for the same writes, which its own tests check.
+    let mut chip = snes_sdd1::Sdd1::new();
+    let channel = [0x08, 0x80, 0x10, 0x00, 0xC1, 0x40, 0x00];
+    for (at, value) in (0x4310..).zip(channel) {
+        chip.watch(at, value);
+    }
+    chip.write(0x4800, 0x02, &mut []);
+    chip.write(0x4801, 0x02, &mut []);
+    let expected: Vec<u8> =
+        (0..0x40).map(|_| chip.dma_read(1, 0xC1_0010, &file).expect("a byte")).collect();
+
+    let run = |bus: &mut Bus, armed| {
+        set_channel(bus, 1, &channel);
+        set(bus, 0x4800, 0x02);
+        set(bus, 0x4801, armed);
+        for (at, value) in [(0x2181, 0x00), (0x2182, 0x10), (0x2183, 0x00)] {
+            set(bus, at, value);
+        }
+        bus.dma.start(0x02);
+        bus.run_dma(8);
+        bus.main_memory_mut()[0x1000..0x1040].to_vec()
+    };
+    let start = bus.clock;
+    assert_eq!(run(&mut bus, 0x02), expected);
+    let time = bus.clock - start;
+    assert_eq!(bus.load(0x4801), 0, "it is done");
+    // Without it, the address stays, and it takes the same time.
+    bus.clock = start;
+    assert_eq!(run(&mut bus, 0x00), [file[0x1_0010]; 0x40]);
+    assert_eq!(bus.clock - start, time);
+    // A read by the processor is never decompressed.
+    set(&mut bus, 0x4801, 0x02);
+    assert_eq!(bus.load(0xC1_0010), file[0x1_0010]);
+    assert_eq!(bus.load(0x00_8123), file[0x0123]);
+}
+
+#[test]
+fn an_spc7110_has_its_registers_rom_and_ram() {
+    let (mut bus, file) = with_chip(Map::HiRom, 0xF5, 0x20_0000, 3);
+    stop_time(&mut bus);
+    assert_eq!(bus.load(0x00_8123), file[0x8123]);
+    assert_eq!(bus.load(0xC1_2345), file[0x1_2345]);
+    assert_eq!(bus.load(0xD1_2345), file[0x11_2345]);
+    assert_eq!(bus.load(0x40_0000), bus.open_bus);
+    // The RAM has to be turned on.
+    bus.store(0x6000, 0x12);
+    bus.store(0x4830, 0x80);
+    let before = bus.load(0x6000);
+    bus.store(0x6000, 0x34);
+    assert_eq!((before, bus.load(0x6000)), (0xFF, 0x34));
+    // $1234 * $0056
+    for (at, value) in (0x4820..).zip([0x34, 0x12]) {
+        bus.store(at, value);
+    }
+    bus.store(0x4824, 0x56);
+    bus.store(0x4825, 0x00);
+    let product = [0x4828, 0x4829, 0x482A, 0x482B].map(|at| bus.load(at));
+    assert_eq!(u32::from_le_bytes(product), 0x1234 * 0x56);
+    // Only a cartridge with the clock has that.
+    assert!(bus.chip.as_mut().is_some_and(|chip| chip.clock_battery(0).is_none()));
+    let (mut bus, _) = with_chip(Map::HiRom, 0xF9, 0x20_0000, 3);
+    assert!(bus.chip.as_mut().is_some_and(|chip| chip.clock_battery(0).is_some()));
+}
+
 #[test]
 fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
-    for (kind, sub, size) in
-        [(0xF3, 0x10, 0x10_0000), (0x15, 0, 0x10_0000), (0x15, 0, 0x20_0000), (0x35, 0, 0x10_0000)]
-    {
+    for (kind, sub, size) in [
+        (0xF3, 0x10, 0x10_0000),
+        (0x15, 0, 0x10_0000),
+        (0x15, 0, 0x20_0000),
+        (0x35, 0, 0x10_0000),
+        (0x45, 0, 0x10_0000),
+        (0xF5, 0, 0x20_0000),
+    ] {
         let mut file = rom(size, Map::LoRom, kind, 5);
         file[0x7FBF] = sub;
-        let bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0);
+        let bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0);
         for (page, place) in bus.places.iter().enumerate() {
             let address = page << PAGE_BITS;
             assert!(!matches!(place, Place::Rom(_) | Place::Ram(_)), "{kind:02X}: {address:06X}");

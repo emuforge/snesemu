@@ -225,6 +225,11 @@ impl Rtc4513 {
         true
     }
 
+    /// The master clock up to which it ran.
+    pub(crate) const fn clock(&self) -> u64 {
+        self.clock
+    }
+
     /// Goes on to a master clock. All calls that have a time do this first, so it can be left alone for
     /// as long as one likes. A time before the last one changes nothing.
     pub fn run_to(&mut self, clock: u64) {

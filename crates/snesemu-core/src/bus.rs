@@ -124,6 +124,8 @@ pub struct Bus {
     /// When its interrupt can next change, and what it was then.
     chip_at: u64,
     chip_irq: bool,
+    /// Whether the game may have changed the cartridge's clock since [`Bus::clock_battery`].
+    pub(crate) clock_written: bool,
     pub(crate) ppu: Ppu,
     pub(crate) sound: Sound,
     pub(crate) pads: Pads,
@@ -163,7 +165,7 @@ pub struct Bus {
 
 impl Bus {
     /// A console that was just turned on.
-    pub(crate) fn new(cartridge: Cartridge, video: Video, fill: u8) -> Self {
+    pub(crate) fn new(cartridge: Cartridge, video: Video, fill: u8, time: u64) -> Self {
         let region = match video {
             Video::Ntsc => Region::Ntsc,
             Video::Pal => Region::Pal,
@@ -180,9 +182,12 @@ impl Bus {
             main_address: 0,
             places: Box::new([Place::Open; PAGES]),
             speeds: Box::new([8; PAGES]),
-            chip: cartridge.chip().map(|kind| Chip::new(kind, video, cartridge.rom_size())),
+            chip: cartridge
+                .chip()
+                .map(|kind| Chip::new(kind, video, cartridge.map(), cartridge.rom_size(), time)),
             chip_at: NEVER,
             chip_irq: false,
+            clock_written: true,
             cartridge,
             ppu: Ppu::new(region),
             sound: Sound::new(video),
@@ -261,7 +266,7 @@ impl Bus {
                 _ if self.chip.as_ref().is_some_and(|chip| chip.answers(address)) => Place::Chip,
                 // Where a chip that has the cartridge answers nothing, there is nothing. It can
                 // be behind, or keep the ROM or the RAM for itself.
-                _ if self.chip.is_some() => Place::Open,
+                _ if self.chip.as_ref().is_some_and(Chip::has_cartridge) => Place::Open,
                 _ => match self.cartridge.page(address) {
                     Page::Rom(start) => Place::Rom(start),
                     Page::Ram(start) => Place::Ram(start),
@@ -472,8 +477,15 @@ impl Bus {
     }
 
     #[inline(never)]
+    /// The byte that the chip gives to a DMA, if it does that.
+    pub(crate) fn dma_from_chip(&mut self, channel: usize, address: u32) -> Option<u8> {
+        let (rom, _) = self.cartridge.memories();
+        self.chip.as_mut()?.dma_read(channel, address, rom)
+    }
+
     fn write_chip(&mut self, address: u32, value: u8) {
         if let Some(chip) = &mut self.chip {
+            self.clock_written |= chip.is_clock(address);
             let plain = chip.is_plain(address);
             let (rom, ram) = self.cartridge.memories();
             chip.write(address, value, self.clock, rom, ram);
@@ -659,7 +671,12 @@ impl Bus {
             }
             0x420C => self.dma.hdma = value,
             0x420D => self.set_fast_rom(value & 1 != 0),
-            0x4300..=0x437F => self.dma.write(address, value),
+            0x4300..=0x437F => {
+                self.dma.write(address, value);
+                if let Some(chip) = &mut self.chip {
+                    chip.watch_dma(address, value);
+                }
+            }
             _ if self.has_chip_register(address) => self.write_chip(address.into(), value),
             _ => {}
         }

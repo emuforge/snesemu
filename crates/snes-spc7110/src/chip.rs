@@ -99,6 +99,20 @@ impl Spc7110 {
         self.rtc.as_mut().is_some_and(|rtc| rtc.load_battery(saved, time, clock))
     }
 
+    /// Runs the clock up to a time. It does not have to be called: each access does it.
+    pub fn run_to(&mut self, clock: u64) {
+        if let Some(rtc) = &mut self.rtc {
+            rtc.run_to(clock);
+        }
+    }
+
+    /// Whether a chip that was loaded can be like this at a time. It was saved at that time, after
+    /// [`Spc7110::run_to`].
+    #[must_use]
+    pub fn fits(&self, clock: u64) -> bool {
+        self.rtc.as_ref().is_none_or(|rtc| rtc.clock() == clock)
+    }
+
     /// How often a game used a mode of the decompression that does not exist. Its bytes were 0.
     #[must_use]
     pub const fn missing(&self) -> Missing {

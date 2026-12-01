@@ -14,8 +14,8 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
-forge-app = { git = "https://github.com/emuforge/forge", rev = "fb2e9136aa113e5f1e3c2b92b161d25c225e3b12" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "a904616a0ff2ad95f01abc6098a873a4e3a54c19" }
 # The whole lab of a stepped console.
-forge-sweep = { git = "https://github.com/emuforge/forge", rev = "fb2e9136aa113e5f1e3c2b92b161d25c225e3b12" }
+forge-sweep = { git = "https://github.com/emuforge/forge", rev = "a904616a0ff2ad95f01abc6098a873a4e3a54c19" }
 snes-65816 = { path = "../../crates/snes-65816" }
 snesemu-core = { path = "../../crates/snesemu-core" }

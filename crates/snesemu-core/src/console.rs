@@ -14,6 +14,9 @@ pub struct Settings {
     pub video: Option<Video>,
     /// What every byte of main memory has when the console is turned on.
     pub memory: u8,
+    /// What time it is for the player when the console is turned on, for a cartridge with a clock:
+    /// whole seconds from 1970-01-01 00:00:00 to what their clock shows, without a time zone.
+    pub time: u64,
 }
 
 /// A console that is on, with a game.
@@ -24,6 +27,9 @@ pub struct Console {
     cpu: Cpu,
     bus: Bus,
     video: Video,
+    time: u64,
+    /// What the battery keeps, for a cartridge with a clock: its RAM, and then the clock.
+    kept: Option<Vec<u8>>,
 }
 
 impl Console {
@@ -34,8 +40,10 @@ impl Console {
     pub fn load(file: &[u8], settings: &Settings) -> Result<Self, Error> {
         let cartridge = Cartridge::load(file)?;
         let video = settings.video.unwrap_or(cartridge.video());
-        let bus = Bus::new(cartridge, video, settings.memory);
-        Ok(Self { cpu: Cpu::new(), bus, video })
+        let bus = Bus::new(cartridge, video, settings.memory, settings.time);
+        let mut console = Self { cpu: Cpu::new(), bus, video, time: settings.time, kept: None };
+        console.keep();
+        Ok(console)
     }
 
     /// Presses the reset button.
@@ -56,6 +64,7 @@ impl Console {
             self.cpu.step(&mut self.bus);
         }
         self.bus.catch_up();
+        self.keep();
     }
 
     /// Runs one step of the main processor, for tests and tools.
@@ -101,9 +110,46 @@ impl Console {
         &self.bus.cartridge
     }
 
-    /// Puts back what the battery keeps, and says whether it fits.
+    /// What the battery keeps, after a frame, if there is one. With a clock, it is the cartridge's
+    /// RAM and then the clock's registers with the time that they were from. These only change
+    /// when the game uses the clock, as the time since then is added when they are put back.
+    #[must_use]
+    pub fn battery(&self) -> Option<&[u8]> {
+        self.kept.as_deref().or_else(|| self.bus.cartridge.battery())
+    }
+
+    /// Puts back what the battery keeps, and says whether it fits. The clock moves by the time from
+    /// then to [`Settings::time`], so this comes right after the console is turned on. A save of
+    /// the RAM alone fits too, and leaves the clock.
     pub fn load_battery(&mut self, kept: &[u8]) -> bool {
-        self.bus.cartridge.load_battery(kept)
+        let size = self.bus.cartridge.ram_size();
+        let Some((ram, clock)) = kept.split_at_checked(size).filter(|_| self.kept.is_some()) else {
+            return self.bus.cartridge.load_battery(kept);
+        };
+        // Nothing changes unless both fit.
+        let mut chip = self.bus.chip.clone();
+        let fits = clock.is_empty()
+            || chip.as_mut().is_some_and(|chip| chip.load_clock(clock, self.time, self.bus.clock));
+        if fits && self.bus.cartridge.load_battery(ram) {
+            self.bus.chip = chip;
+            self.bus.clock_written = true;
+            self.keep();
+            return true;
+        }
+        false
+    }
+
+    /// Takes what the battery keeps, for a cartridge with a clock.
+    fn keep(&mut self) {
+        let now = self.bus.clock;
+        if self.bus.clock_written {
+            self.bus.clock_written = false;
+            let clock = self.bus.chip.as_mut().and_then(|chip| chip.clock_battery(now));
+            self.kept = clock.map(|clock| [&*self.bus.cartridge.ram_mut(), &clock].concat());
+        } else if let Some(kept) = &mut self.kept {
+            let ram = self.bus.cartridge.ram_mut();
+            kept[..ram.len()].copy_from_slice(ram);
+        }
     }
 
     /// Everything that can change, and nothing of the game's file. It can be saved at any time, also
@@ -150,6 +196,8 @@ impl Console {
             return Err(why.to_owned());
         }
         *self = loaded;
+        self.bus.clock_written = true;
+        self.keep();
         Ok(())
     }
 
@@ -174,6 +222,10 @@ impl Console {
                 Some(ChipKind::Cx4) => 1,
                 Some(ChipKind::SuperFx) => 2,
                 Some(ChipKind::Sa1) => 3,
+                Some(ChipKind::Dsp) => 4,
+                Some(ChipKind::Sdd1) => 5,
+                Some(ChipKind::Spc7110 { clock: false }) => 6,
+                Some(ChipKind::Spc7110 { clock: true }) => 7,
             };
             let sizes = [cartridge.rom_size(), cartridge.ram_size()];
             let mut there = (cartridge.map(), sizes, chip);

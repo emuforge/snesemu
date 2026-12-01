@@ -40,10 +40,25 @@ enum Kind {
     Cx4,
     SuperFx,
     Sa1,
+    Dsp1,
+    Sdd1,
+    /// With a clock.
+    Spc7110,
 }
 
-const KINDS: [Kind; 5] =
-    [Kind::Plain(Map::LoRom), Kind::Plain(Map::HiRom), Kind::Cx4, Kind::SuperFx, Kind::Sa1];
+const KINDS: [Kind; 8] = [
+    Kind::Plain(Map::LoRom),
+    Kind::Plain(Map::HiRom),
+    Kind::Cx4,
+    Kind::SuperFx,
+    Kind::Sa1,
+    Kind::Dsp1,
+    Kind::Sdd1,
+    Kind::Spc7110,
+];
+
+/// 2000-02-28 23:59:58.
+const TIME: u64 = 951_782_398;
 
 /// Where the main processor's program is in main memory, with $7E as its bank. It is not in the
 /// ROM, as chips can take that. The other places are in the first 8 KB, which bank 0 has too.
@@ -200,6 +215,52 @@ fn chip_part(random: &mut Random, kind: Kind, code: &mut Vec<u8>) {
         (Kind::Sa1, 3) => store(code, random.pick(&[0x2224, 0x2231, 0x2232, 0x2235]), a),
         (Kind::Sa1, 4) => store(code, random.pick(&[0x3000, 0x6000]) | u16::from(a), b),
         (Kind::Sa1, _) => read(code, random.pick(&[0x2300, 0x3000, 0x3001, 0x6000]), a),
+        // Commands that are there, missing or unknown, and values.
+        (Kind::Dsp1, 0..=2) => store(code, 0x6000, random.pick(&[0x00, 0x04, 0x10, 0x28, 0x02, a])),
+        (Kind::Dsp1, 3) => read(code, 0x7000, a),
+        (Kind::Dsp1, _) => read(code, 0x6000, a),
+        // Channels that can decompress, and some that do, from an address that stays.
+        (Kind::Sdd1, 0..=2) => {
+            let channel = 0x4300 + u16::from(a & 3) * 0x10;
+            let values = [0x09, 0x18, b, 0x80 | c, 0x00, a | 1, b & 1];
+            for (at, value) in (channel..).zip(values) {
+                store(code, at, value);
+            }
+            store(code, 0x4800, 0x0F);
+            store(code, 0x4801, 1 << (a & 3) | c & 0x0F);
+            store(code, 0x420B, 1 << (a & 3));
+        }
+        (Kind::Sdd1, 3) => store(code, 0x4804 + u16::from(a & 3), b),
+        (Kind::Sdd1, 4) => store(code, 0x4800 | u16::from(a & 1), b),
+        (Kind::Sdd1, _) => read(code, 0x4800 + u16::from(a & 0xF), b),
+        (Kind::Spc7110, 0) => {
+            for (at, value) in (0x4801..).zip([a & 0xF, 0, 0, b & 3, 0, 0, 0, 0xFF, 0, 0]) {
+                store(code, at, value);
+            }
+            store(code, 0x4806, c & 1);
+        }
+        (Kind::Spc7110, 1) => read(code, 0x4800 + u16::from(a % 0x0D), b),
+        (Kind::Spc7110, 2) => {
+            store(code, random.pick(&[0x4830, 0x4831, 0x4832, 0x4833]), a);
+            store(code, 0x4810 + u16::from(b % 9), c);
+            read(code, random.pick(&[0x4810, 0x481A]), a);
+        }
+        (Kind::Spc7110, 3) => {
+            store(code, 0x4820 + u16::from(a % 16), b);
+            read(code, 0x4828 + u16::from(c % 8), b);
+        }
+        // The clock is set, or read.
+        (Kind::Spc7110, _) => {
+            store(code, 0x4840, 1);
+            store(code, 0x4841, random.pick(&[0x03, 0x0C]));
+            store(code, 0x4841, a & 0x0F);
+            if b & 1 == 0 {
+                store(code, 0x4841, c & 7);
+            }
+            read(code, 0x4841, b);
+            read(code, 0x4842, c);
+            store(code, 0x4840, 0);
+        }
     }
 }
 
@@ -240,7 +301,9 @@ fn sa1_part(random: &mut Random, code: &mut Vec<u8>) {
 fn chip_program(random: &mut Random, kind: Kind) -> Vec<u8> {
     let mut code = Vec::new();
     match kind {
-        Kind::Plain(_) => {}
+        Kind::Plain(_) | Kind::Dsp1 => {}
+        // Data to decompress.
+        Kind::Sdd1 | Kind::Spc7110 => code.extend((0..0x800).map(|_| random.byte())),
         // Jumps, waits, accesses to the cartridge, and anything.
         Kind::Cx4 => {
             while code.len() < 0x800 {
@@ -290,8 +353,16 @@ fn game(random: &mut Random, kind: Kind) -> Vec<u8> {
         Kind::Cx4 => (Map::LoRom, 0xF3, 0x1_0000),
         Kind::SuperFx => (Map::LoRom, 0x15, 0x1_0000),
         Kind::Sa1 => (Map::LoRom, 0x35, 0x1_0000),
+        Kind::Dsp1 => (Map::HiRom, 0x05, 0x1_0000),
+        Kind::Sdd1 => (Map::LoRom, 0x45, 0x1_0000),
+        Kind::Spc7110 => (Map::HiRom, 0xF9, 0x11_0000),
     };
     let mut file = rom(size, map, chip, 5);
+    if kind == Kind::Spc7110 {
+        file[0xFFBF] = 0;
+        // The data ROM.
+        file[0x10_0000..].iter_mut().for_each(|byte| *byte = random.byte());
+    }
     // Where the upper half of bank 0 is.
     let upper = if map == Map::HiRom { 0x8000 } else { 0 };
     let bank = &mut file[upper..upper + 0x8000];
@@ -330,7 +401,7 @@ const SOUND: [u8; 79] = [
 
 /// Turns a console on, and puts a random program into its memory.
 fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Console {
-    let settings = Settings { video: Some(video), memory: random.byte() };
+    let settings = Settings { video: Some(video), memory: random.byte(), time: TIME };
     let mut console = Console::load(file, &settings).expect("a game");
 
     let mut code = vec![0x58];
@@ -348,7 +419,7 @@ fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Con
                 store(&mut code, at, value);
             }
         }
-        Kind::SuperFx => {}
+        Kind::SuperFx | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 => {}
         Kind::Sa1 => {
             let [low, high] = CHIP_PROGRAM.to_le_bytes();
             let [handler, page] = SA1_HANDLER.to_le_bytes();
@@ -371,7 +442,7 @@ fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Con
     let irq = handlers.len();
     handlers.extend([0x48, 0xAD, 0x11, 0x42, 0xE6, 0x11]);
     match kind {
-        Kind::Plain(_) => {}
+        Kind::Plain(_) | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 => {}
         Kind::Cx4 => [1, 0].into_iter().for_each(|value| store(&mut handlers, 0x7F51, value)),
         Kind::SuperFx => handlers.extend([0xAD, 0x31, 0x30]),
         Kind::Sa1 => store(&mut handlers, 0x2202, 0xA0),
@@ -438,6 +509,8 @@ fn chip_works(console: &Console) -> bool {
         Some(Chip::Cx4(chip)) => !chip.is_quiet(),
         Some(Chip::SuperFx(gsu, _)) => gsu.running(),
         Some(Chip::Sa1(sa1)) => sa1.processor_time() > sa1.time(),
+        // They are only at work in an access, or have no work that stays.
+        Some(Chip::Dsp1(..) | Chip::Sdd1(_) | Chip::Spc7110(_)) => false,
     }
 }
 
@@ -479,7 +552,7 @@ fn check_going_on(kind: Kind, video: Video, seed: u64) {
         // One has never saved anything, and goes on from here as the others do.
         let mut never_saved = plain.clone();
         let state = plain.save_state();
-        let settings = Settings { video: Some(video), memory: random.byte() };
+        let settings = Settings { video: Some(video), memory: random.byte(), time: TIME };
         let mut new = Console::load(&file, &settings).expect("a game");
         for loaded in [&mut new, &mut other] {
             loaded.load_state(&state).expect("a state");
@@ -516,7 +589,8 @@ fn check_going_on(kind: Kind, video: Video, seed: u64) {
         matches!(location, 0x7E_2000..0x7E_A000 | 0x0100..0x0300),
         "{kind:?} {seed:X}: {location:06X}"
     );
-    let all = if matches!(kind, Kind::Plain(_)) { &found[..5] } else { &found };
+    let works = matches!(kind, Kind::Cx4 | Kind::SuperFx | Kind::Sa1);
+    let all = if works { &found[..] } else { &found[..5] };
     assert!(all.iter().all(|&count| count > 0), "{kind:?} {video:?} {seed:X}: {found:?}");
 }
 
@@ -740,6 +814,73 @@ fn no_damaged_state_can_stop_one_with_an_sa1() {
     check_damage(Kind::Sa1, Moment::Chip, 0x5555_6666_7777_8889);
 }
 
+#[test]
+fn no_damaged_state_can_stop_one_with_a_dsp1() {
+    check_damage(Kind::Dsp1, Moment::Any, 0x6666_7777_8888_9991);
+}
+
+#[test]
+fn no_damaged_state_can_stop_one_with_an_sdd1() {
+    check_damage(Kind::Sdd1, Moment::Any, 0x7777_8888_9999_AAA3);
+}
+
+#[test]
+fn no_damaged_state_can_stop_one_with_an_spc7110_and_its_clock() {
+    check_damage(Kind::Spc7110, Moment::Any, 0x8888_9999_AAAA_BBB5);
+}
+
+/// A console with a cartridge that has an SPC7110 and a clock, at a time.
+fn with_clock(time: u64) -> Console {
+    let mut random = Random(9);
+    let file = game(&mut random, Kind::Spc7110);
+    Console::load(&file, &Settings { time, ..Settings::default() }).expect("a game")
+}
+
+/// The clock's registers 0 to 5: the seconds, the minutes and the hours, ones first.
+fn clock_shows(console: &mut Console) -> [u8; 6] {
+    let mut set = |address, value| console.bus.store(address, value);
+    set(0x4840, 0);
+    set(0x4840, 1);
+    set(0x4841, 0x0C);
+    set(0x4841, 0);
+    let shown = [0; 6].map(|_| console.bus.load(0x4841) & 0xF);
+    console.bus.store(0x4840, 0);
+    shown
+}
+
+#[test]
+fn a_battery_keeps_the_ram_and_the_clock_which_goes_on_while_the_console_is_off() {
+    let mut console = with_clock(TIME);
+    assert_eq!(clock_shows(&mut console), [8, 5, 9, 5, 3, 2]);
+    console.bus.store(0x4830, 0x80);
+    console.bus.store(0x6000, 0x5A);
+    console.run_frame([0; 2]);
+    let kept = console.battery().expect("a battery").to_vec();
+    assert_eq!((kept.len(), kept[0]), (0x8000 + 24, 0x5A));
+    // It only changes when the game uses the clock or the RAM, so that it is not always written.
+    (0..180).for_each(|_| console.run_frame([0; 2]));
+    assert_eq!(console.battery(), Some(&kept[..]));
+    clock_shows(&mut console);
+    console.run_frame([0; 2]);
+    assert_ne!(console.battery(), Some(&kept[..]));
+
+    // It is turned on again 65 seconds later.
+    let mut later = with_clock(TIME + 65);
+    assert!(later.load_battery(&kept));
+    assert_eq!(later.battery().map(|kept| kept[0]), Some(0x5A));
+    assert_eq!(clock_shows(&mut later), [3, 0, 1, 0, 0, 0]);
+    // Data that does not fit changes nothing, and the RAM alone fits.
+    let before = later.save_state();
+    let mut wrong = kept.clone();
+    wrong[0x8000] = 0x10;
+    assert!(!later.load_battery(&wrong) && !later.load_battery(&kept[1..]));
+    assert!(!later.load_battery(&kept[..0x7FFF]));
+    assert!(later.save_state() == before);
+    assert!(later.load_battery(&[0x77; 0x8000]));
+    assert_eq!(later.battery().map(|kept| kept[0]), Some(0x77));
+    assert_eq!(clock_shows(&mut later), [3, 0, 1, 0, 0, 0]);
+}
+
 /// When this fails, what is in a state changed: give its section a new version, and still read
 /// the one before.
 #[test]
@@ -755,7 +896,8 @@ fn the_layout_of_a_state_is_the_one_of_its_version() {
     });
     let [plain, cx4, gsu, sa1] =
         [10981133087580633158, 7700216350836657341, 2245677303522539895, 5255591618205767390];
-    assert_eq!(layouts, [plain, plain, cx4, gsu, sa1]);
+    let [dsp1, sdd1, spc7110] = [11262974344656637225, 16460546538192501949, 16212824066204827674];
+    assert_eq!(layouts, [plain, plain, cx4, gsu, sa1, dsp1, sdd1, spc7110]);
 }
 
 #[test]

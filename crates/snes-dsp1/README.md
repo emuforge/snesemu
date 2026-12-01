@@ -17,9 +17,9 @@ The maker's manual and emulators' code were not opened. **Where these two pages 
 
 - The wiki page names no source. All eight commands rest on it. Its number formats and cycles look as if they could be from the
   maker's documents. That was not checked, as it would mean opening them.
-- fullsnes names the maker's manual for one wiring, LoROM with 2 MB (`Wiring::LoRom60`). It says nothing like that in the other parts used here.
+- fullsnes also has a wiring for LoROM with 2 MB, and names the maker's manual for it. **It is not here.**
 
-An owner has to decide whether both can stay.
+An owner decided that the wiki's page can be a source.
 
 ## The commands that are there
 
@@ -41,8 +41,7 @@ I is an integer. H2 is the high word of a 32-bit value with one bit after the po
 **The error is that against the equation, after limiting it to 16 bits (32 for $08). It is not the error against
 the chip,** which nothing here was compared with. How far the chip is from the equation is not known.
 
-- **$20 and $38 are guesses.** fullsnes gives them the same names as $00 and $18, and nothing more. They are answered
-  as those. What the differences are is not known.
+- **$20 and $38 are missing.** fullsnes gives them the same names as $00 and $18, and nothing more. How they differ is not known.
 - **$10:** the wiki's equation can also be read as (1/a) 2^e. Its text says that it is the inverse of a number
   with an exponent, so it is 1 / (a 2^e).
 - **$0C:** the equation is clear. On a screen, where y goes down, it turns counterclockwise, as the text says.
@@ -98,4 +97,4 @@ A byte that is in neither source does nothing. It is in the log too, except $80,
 
 Each time from the wiki is used as the first at which the next value can be exchanged. It is rounded down to master clocks, with the
 chip at 8.192 MHz. That is its highest clock, and the boards' clocks are not in the sources. The wiki does not say what its cycles are: that they
-are the chip's is a guess. For $20 and $38, the times are those of $00 and $18. An unknown byte takes 6 cycles, like a command. Both are guesses.
+are the chip's is a guess. An unknown byte takes 6 cycles, like a command. Both are guesses.

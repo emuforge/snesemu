@@ -425,8 +425,8 @@ fn a_damaged_state_fails_or_can_still_be_run() {
 fn the_layouts_of_saved_states_are_the_recorded_ones() {
     // If one changes, its section needs a new version, and the old one still has to be read.
     for (mut chip, want) in [
-        (Spc7110::new(), 615_748_653_595_199_428),
-        (Spc7110::with_rtc(0, Rate::PAL), 7_183_848_446_481_761_522),
+        (Spc7110::new(), 10907745271621676891),
+        (Spc7110::with_rtc(0, Rate::PAL), 9671395840344686409),
     ] {
         let mut io = StateIo::probe();
         chip.state(&mut io);

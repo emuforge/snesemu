@@ -4,6 +4,7 @@
 
 use std::process::ExitCode;
 
+use forge_app::clock::local_time;
 use forge_app::standalone::{self, Button, Console, Emulator, PLAYERS, Setting, Values};
 use snesemu_core::cartridge::{Video, without_copier};
 use snesemu_core::input::button as pad;
@@ -95,7 +96,7 @@ impl Game {
             2 => Some(Video::Pal),
             _ => None,
         };
-        let settings = Settings { video, ..Settings::default() };
+        let settings = Settings { video, time: local_time(), ..Settings::default() };
         let console = Snes::load(game, &settings).map_err(|e| e.to_string())?;
         Ok(Self { console, data: without_copier(game).to_vec() })
     }
@@ -162,7 +163,7 @@ impl Console for Game {
     }
 
     fn battery(&self) -> Option<&[u8]> {
-        self.console.cartridge().battery()
+        self.console.battery()
     }
 
     fn load_battery(&mut self, kept: &[u8]) -> bool {

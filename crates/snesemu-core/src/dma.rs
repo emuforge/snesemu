@@ -209,7 +209,14 @@ impl Bus {
             channel.count = channel.count.wrapping_sub(1);
             let (to_a_bus, left) = (channel.to_a_bus(), channel.count);
             let b_address = channel.b_address.wrapping_add(offsets[byte % size]);
-            self.transfer(address, b_address, to_a_bus);
+            let given = if to_a_bus { None } else { self.dma_from_chip(index, address) };
+            if let Some(value) = given {
+                self.clock += 8;
+                self.open_bus = value;
+                self.write_b(b_address, value);
+            } else {
+                self.transfer(address, b_address, to_a_bus);
+            }
             if left == 0 {
                 return;
             }

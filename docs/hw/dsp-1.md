@@ -36,9 +36,8 @@ Numbers are 16 bits. An angle is a fraction of a turn: `$4000` is 90°.
 | `$0C` | an angle, x, y | the point, turned in two dimensions |
 | `$1C` | three angles, x, y, z | the point, turned in three dimensions |
 
-**The crate also answers two more commands, which are guesses.** fullsnes gives `$20` the same name as `$00`,
-and `$38` the same as `$18`, and nothing more. The crate answers them in the same way. How they differ is not
-known.
+fullsnes gives `$20` the same name as `$00`, and `$38` the same as `$18`, and nothing more. How they differ is not
+known, so they are missing.
 
 **How exact is it?** Each result is compared with its equation in floating point, worked out separately, for
 50,000 random inputs and many edge values. `$10` is compared for every number but 0. `$00`, `$08` and `$18`

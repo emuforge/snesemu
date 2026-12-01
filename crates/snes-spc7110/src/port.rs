@@ -4,11 +4,13 @@
 //! [`Port::write`] takes over a new mode only when both $4814 and $4815 were written, in any
 //! order, as both say. Then that can also add the offset to the base.
 //!
-//! **Not emulated:** fullsnes says that "reportedly" the port does nothing at first. Writing something
-//! other than 0 to $4813 turns it on, and so does something that is not known. As not every way
-//! to turn it on is known, it is always on here.
+//! **It gives 0 at first.** fullsnes says this with "reportedly", and the games' own self-test shows
+//! it: "REG INIT" is only right when both $4810 and $481A give 0 before the first write.
+//! In fullsnes, writing something other than 0 to $4813 turns it on, and so does something that is
+//! not known. The self-test writes 0 to $4811-$4818, in another order, and
+//! then reads data, so the first is not the only way.
 //!
-//! **Guesses:** a read of $4818 gives its value ("performs action instead of returning value,
+//! **Guesses:** any write to $4811-$4818 turns it on. Until then, a read changes nothing. A read of $4818 gives its value ("performs action instead of returning value,
 //! unknown purpose"). A write of $4814 or $4815 counts for the pair also when $4818 is written
 //! between them.
 
@@ -48,6 +50,8 @@ pub(crate) struct Port {
     mode: u8,
     /// Which of $4814 (bit 0) and $4815 (bit 1) were written since both last were.
     written: u8,
+    /// Something was written.
+    on: bool,
 }
 
 /// 16 bits as 24, which can be signed.
@@ -71,6 +75,7 @@ impl Port {
     /// Reads $4810 and so on. `register` is 0 to 8, or 10.
     pub fn read(&mut self, register: u32, rom: &[u8]) -> u8 {
         match register {
+            0x0 | 0xA if !self.on => 0,
             0x0 => self.read_and_step(rom),
             0x1..=0x3 => self.base.to_le_bytes()[register as usize - 1],
             0x4..=0x5 => self.offset[register as usize - 4],
@@ -102,6 +107,7 @@ impl Port {
 
     /// Writes one of them.
     pub fn write(&mut self, register: u32, value: u8) {
+        self.on |= matches!(register, 0x1..=0x8);
         match register {
             0x1..=0x3 => {
                 let mut bytes = self.base.to_le_bytes();
@@ -138,7 +144,7 @@ impl Port {
 
 impl forge_state::Stateful for Port {
     fn state(&mut self, io: &mut forge_state::StateIo) {
-        let Self { base, offset, step, next_mode, mode, written } = self;
+        let Self { base, offset, step, next_mode, mode, written, on } = self;
         base.state(io);
         *base &= 0xFF_FFFF;
         offset.state(io);
@@ -147,5 +153,6 @@ impl forge_state::Stateful for Port {
         mode.state(io);
         written.state(io);
         *written &= 3;
+        on.state(io);
     }
 }

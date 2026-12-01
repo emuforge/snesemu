@@ -10,9 +10,6 @@ use crate::math;
 pub enum Support {
     /// Its inputs, outputs and equation are described in public, and it is written from that.
     Described,
-    /// **A guess:** only its name is described. It is the same as that of a described command,
-    /// and it is answered like that one. How the two differ is not known.
-    SameName,
     /// Only its name is described, and not its inputs and outputs. It is not answered: see
     /// [`UNANSWERED`](crate::UNANSWERED).
     Missing,
@@ -42,27 +39,18 @@ const fn described(
     Command { opcode, name, support: Support::Described, input_cycles, output_cycles }
 }
 
-const fn same_name(command: Command, opcode: u8) -> Command {
-    Command { opcode, support: Support::SameName, ..command }
-}
-
 const fn missing(opcode: u8, name: &'static str) -> Command {
     Command { opcode, name, support: Support::Missing, input_cycles: &[], output_cycles: &[] }
 }
 
-const MULTIPLY: Command = described(0x00, "multiply", &[12, 4], &[4]);
-const RANGE: Command = described(0x18, "compare a vector's size", &[12, 4, 4, 8], &[4]);
-
 /// All commands that are named in public, and how far each one is there. **This is the one place
 /// that says what is missing.** Any other byte is not known to be a command, and does nothing.
 pub const COMMANDS: [Command; 29] = [
-    MULTIPLY,
-    same_name(MULTIPLY, 0x20),
+    described(0x00, "multiply", &[12, 4], &[4]),
     described(0x10, "inverse", &[12, 73], &[2, 4]),
     described(0x04, "sine and cosine", &[12, 24], &[3, 4]),
     described(0x08, "a vector's size, squared", &[14, 4, 4], &[2, 4]),
-    RANGE,
-    same_name(RANGE, 0x38),
+    described(0x18, "compare a vector's size", &[12, 4, 4, 8], &[4]),
     described(0x28, "a vector's size", &[15, 4, 127], &[4]),
     described(0x0C, "rotate in 2D", &[12, 3, 37], &[2, 4]),
     described(0x1C, "rotate in 3D", &[13, 3, 2, 2, 2, 107], &[6, 2, 4]),
@@ -83,6 +71,9 @@ pub const COMMANDS: [Command; 29] = [
     missing(0x1B, "inner product with forward attitude B"),
     missing(0x2B, "inner product with forward attitude C"),
     missing(0x14, "rotate an angle in 3D"),
+    // fullsnes gives these two the names of $00 and $18. How they differ is not known.
+    missing(0x20, "multiply"),
+    missing(0x38, "compare a vector's size"),
     missing(0x0F, "memory test"),
     missing(0x2F, "ROM version"),
 ];
@@ -106,14 +97,14 @@ pub(crate) const MOST_OUTPUTS: usize = 3;
 pub(crate) fn run(opcode: u8, i: &[i16; MOST_INPUTS]) -> [i16; MOST_OUTPUTS] {
     let pair = |(a, b)| [a, b, 0];
     match opcode {
-        0x00 | 0x20 => [math::multiply(i[0], i[1]), 0, 0],
+        0x00 => [math::multiply(i[0], i[1]), 0, 0],
         0x10 => pair(math::inverse(i[0], i[1])),
         0x04 => pair(math::triangle(i[0], i[1])),
         0x08 => {
             let size = math::radius([i[0], i[1], i[2]]);
             [size as i16, (size >> 16) as i16, 0]
         }
-        0x18 | 0x38 => [math::range([i[0], i[1], i[2]], i[3]), 0, 0],
+        0x18 => [math::range([i[0], i[1], i[2]], i[3]), 0, 0],
         0x28 => [math::distance([i[0], i[1], i[2]]), 0, 0],
         0x0C => pair(math::rotate(i[0], i[1], i[2])),
         0x1C => math::polar([i[0], i[1], i[2]], [i[3], i[4], i[5]]),

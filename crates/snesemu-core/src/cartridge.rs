@@ -64,6 +64,16 @@ pub enum ChipKind {
     SuperFx,
     /// The SA-1, a second 65C816.
     Sa1,
+    /// A DSP-1, a processor for mathematics. **It can be a DSP-4,** as the header does not say
+    /// which one it is.
+    Dsp,
+    /// The S-DD1, which decompresses data in a DMA.
+    Sdd1,
+    /// The SPC7110, which decompresses data.
+    Spc7110 {
+        /// Whether there is an RTC-4513 beside it.
+        clock: bool,
+    },
 }
 
 /// How a cartridge is connected.
@@ -188,6 +198,13 @@ impl Cartridge {
             Some("Cx4") => Some(ChipKind::Cx4),
             Some("Super FX") => Some(ChipKind::SuperFx),
             Some("SA-1") => Some(ChipKind::Sa1),
+            // In fullsnes' table of boards, only a DSP-2 or DSP-3 is on these.
+            Some("DSP") if map == Map::LoRom && header[0x18] != 0 && rom.len() <= 0x10_0000 => {
+                return Err(Error::Chip("DSP-2 or DSP-3"));
+            }
+            Some("DSP") => Some(ChipKind::Dsp),
+            Some("S-DD1") => Some(ChipKind::Sdd1),
+            Some("SPC7110") => Some(ChipKind::Spc7110 { clock: header[0x16] == 0xF9 }),
             Some(chip) => return Err(Error::Chip(chip)),
         };
         let ram_size = match header[0x18] {
@@ -547,14 +564,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_chip_that_is_not_there_is_named() {
-        for (kind, sub, name) in [
-            (0x03, 0, "DSP"),
-            (0x25, 0, "OBC1"),
-            (0x43, 0, "S-DD1"),
-            (0x55, 0, "S-RTC"),
-            (0xF5, 0x02, "ST018"),
+        for (kind, sub, ram, name) in [
+            (0x05, 0, 3, "DSP-2 or DSP-3"),
+            (0x25, 0, 3, "OBC1"),
+            (0x55, 0, 3, "S-RTC"),
+            (0xF5, 0x02, 3, "ST018"),
         ] {
-            let mut rom = rom(MB, Map::LoRom, kind, 0);
+            let mut rom = rom(MB, Map::LoRom, kind, ram);
             rom[0x7FBF] = sub;
             assert_eq!(Cartridge::load(&rom).unwrap_err(), Error::Chip(name));
         }
@@ -574,10 +590,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cx4_is_found_by_the_kind_of_cartridge() {
-        let mut rom = rom(MB, Map::LoRom, 0xF3, 0);
-        rom[0x7FBF] = 0x10;
-        assert_eq!(Cartridge::load(&rom).map(|c| c.chip()), Ok(Some(ChipKind::Cx4)));
+    fn a_chip_is_found_by_the_kind_of_cartridge() {
+        for (map, kind, sub, chip) in [
+            (Map::LoRom, 0xF3, 0x10, ChipKind::Cx4),
+            (Map::LoRom, 0x35, 0xFF, ChipKind::Sa1),
+            (Map::LoRom, 0x03, 0xFF, ChipKind::Dsp),
+            (Map::HiRom, 0x05, 0xFF, ChipKind::Dsp),
+            (Map::LoRom, 0x43, 0xFF, ChipKind::Sdd1),
+            (Map::HiRom, 0xF5, 0x00, ChipKind::Spc7110 { clock: false }),
+            (Map::HiRom, 0xF9, 0x00, ChipKind::Spc7110 { clock: true }),
+        ] {
+            let mut rom = rom(MB, map, kind, 0);
+            rom[map.header() - 1] = sub;
+            assert_eq!(Cartridge::load(&rom).map(|c| c.chip()), Ok(Some(chip)));
+        }
     }
 
     #[test]

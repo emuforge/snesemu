@@ -54,10 +54,8 @@ fn multiply_is_rounded_down_by_less_than_one() {
     let mut c = Console::new();
     inputs(|i: [i16; 2]| {
         let exact = limited((f64::from(i[0]) * f64::from(i[1]) / 32768.0).floor());
-        for opcode in [0x00, 0x20] {
-            let [got] = c.command(opcode, &i);
-            assert_eq!(f64::from(got), exact, "{i:?}");
-        }
+        let [got] = c.command(0x00, &i);
+        assert_eq!(f64::from(got), exact, "{i:?}");
     });
 }
 
@@ -120,10 +118,8 @@ fn a_size_comparison_is_rounded_down_by_less_than_one() {
     inputs(|i: [i16; 4]| {
         let [x, y, z, r] = i.map(f64::from);
         let exact = limited(((x * x + y * y + z * z - r * r) / 32768.0).floor());
-        for opcode in [0x18, 0x38] {
-            let [got] = c.command(opcode, &i);
-            assert_eq!(f64::from(got), exact, "{i:?}");
-        }
+        let [got] = c.command(0x18, &i);
+        assert_eq!(f64::from(got), exact, "{i:?}");
     });
 }
 

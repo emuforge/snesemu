@@ -499,3 +499,23 @@ fn a_mode_that_does_not_exist_gives_zeros_and_is_counted() {
         assert_eq!(started(&rom, 9).missing(), crate::Missing::default());
     }
 }
+
+/// The self-test in all three games reads each register once before it writes to the port. Its
+/// "REG INIT" is only right when both of these are 0.
+#[test]
+fn the_data_port_gives_nothing_until_something_is_written_to_it() {
+    let rom: Vec<u8> = (0..0x12_0000_u32).map(|at| (at % 251) as u8 | 1).collect();
+    let data = rom[crate::PROGRAM];
+    for (register, value) in (0x4811..=0x4818).map(|register| (register, 0)) {
+        let mut chip = Spc7110::new();
+        for _ in 0..2 {
+            assert_eq!(chip.read(0x481A, 0, &rom, &[]), Some(0));
+            assert_eq!(chip.read(0x4810, 0, &rom, &[]), Some(0));
+            assert_eq!(chip.read(0x4811, 0, &rom, &[]), Some(0), "the address stays");
+            chip.write(register, value, 0, &rom, &mut []);
+            assert_eq!(chip.read(0x481A, 0, &rom, &[]), Some(data));
+            assert_eq!(chip.read(0x4810, 0, &rom, &[]), Some(data));
+            chip.reset(0);
+        }
+    }
+}
