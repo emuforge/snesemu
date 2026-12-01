@@ -364,7 +364,6 @@ dependencies = [
  "block2 0.6.2",
  "coreaudio-rs",
  "dasp_sample",
- "futures",
  "jni",
  "js-sys",
  "libc",
@@ -380,8 +379,6 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
- "portable-atomic",
- "pulseaudio",
  "web-sys",
  "windows",
  "windows-core",
@@ -579,12 +576,12 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 [[package]]
 name = "forge-app"
 version = "0.1.0"
-source = "git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436#3de3701a003746c8b8794ab3cd36033c9907e436"
+source = "git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765#9e0b104c0fd5bbe60f14861ee108df104550a765"
 dependencies = [
  "cpal",
  "forge-disc",
  "forge-menu",
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765)",
  "gilrs",
  "glow",
  "glutin",
@@ -592,6 +589,7 @@ dependencies = [
  "jiff",
  "jpeg-encoder",
  "log",
+ "pulseaudio",
  "sha1",
  "winit",
  "zip",
@@ -600,7 +598,7 @@ dependencies = [
 [[package]]
 name = "forge-disc"
 version = "0.1.0"
-source = "git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436#3de3701a003746c8b8794ab3cd36033c9907e436"
+source = "git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765#9e0b104c0fd5bbe60f14861ee108df104550a765"
 dependencies = [
  "chd",
  "crc32fast",
@@ -611,7 +609,7 @@ dependencies = [
 [[package]]
 name = "forge-lab"
 version = "0.1.0"
-source = "git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436#3de3701a003746c8b8794ab3cd36033c9907e436"
+source = "git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765#9e0b104c0fd5bbe60f14861ee108df104550a765"
 dependencies = [
  "serde",
  "serde_json",
@@ -621,7 +619,7 @@ dependencies = [
 [[package]]
 name = "forge-menu"
 version = "0.1.0"
-source = "git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436#3de3701a003746c8b8794ab3cd36033c9907e436"
+source = "git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765#9e0b104c0fd5bbe60f14861ee108df104550a765"
 
 [[package]]
 name = "forge-state"
@@ -629,9 +627,14 @@ version = "0.1.0"
 source = "git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436#3de3701a003746c8b8794ab3cd36033c9907e436"
 
 [[package]]
+name = "forge-state"
+version = "0.1.0"
+source = "git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765#9e0b104c0fd5bbe60f14861ee108df104550a765"
+
+[[package]]
 name = "forge-sweep"
 version = "0.1.0"
-source = "git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436#3de3701a003746c8b8794ab3cd36033c9907e436"
+source = "git+https://github.com/emuforge/forge?rev=9e0b104c0fd5bbe60f14861ee108df104550a765#9e0b104c0fd5bbe60f14861ee108df104550a765"
 dependencies = [
  "forge-lab",
  "jpeg-encoder",
@@ -1991,7 +1994,7 @@ dependencies = [
 name = "snes-65816"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
  "serde",
  "serde_json",
 ]
@@ -2000,28 +2003,28 @@ dependencies = [
 name = "snes-cx4"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-dsp"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-dsp1"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-gsu"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
@@ -2029,7 +2032,7 @@ name = "snes-nec-gpl"
 version = "0.1.0"
 source = "git+https://github.com/emuforge/snes-nec-gpl?rev=d6079703493a37af2ccfc99d7386407e38f383dd#d6079703493a37af2ccfc99d7386407e38f383dd"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
  "snesemu-core",
 ]
 
@@ -2037,21 +2040,21 @@ dependencies = [
 name = "snes-obc1"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-ppu"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-sa1"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
  "snes-65816",
 ]
 
@@ -2059,14 +2062,14 @@ dependencies = [
 name = "snes-sdd1"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-spc700"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
  "serde",
  "serde_json",
 ]
@@ -2075,14 +2078,14 @@ dependencies = [
 name = "snes-spc7110"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
 name = "snes-srtc"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
 ]
 
 [[package]]
@@ -2098,7 +2101,7 @@ dependencies = [
 name = "snesemu-core"
 version = "0.1.0"
 dependencies = [
- "forge-state",
+ "forge-state 0.1.0 (git+https://github.com/emuforge/forge?rev=3de3701a003746c8b8794ab3cd36033c9907e436)",
  "snes-65816",
  "snes-cx4",
  "snes-dsp",

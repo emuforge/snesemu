@@ -72,6 +72,12 @@ frames without a picture, states and resets. The kept lines need about 155 KB mo
 Each frame's colours were made one at a time. Now red, green and blue are made together, for a whole row in one simple
 loop. In a small program that only did this, it took 12.5 µs a frame in place of 58 µs. A test compares all 32,768 colours.
 
+**On Linux, the app's sound goes to PulseAudio and PipeWire through forge's own small client.** The library it used
+before cleared 1 MiB before each read of the sound server's messages, and asked the server for the time after each
+request. In *Super Mario World* on a hidden screen, the old app made 471 of these reads a second. The new one makes one
+read and one write for each of the 94 requests a second. The core and its sound are the same. Its
+CPU time was not measured in snesemu, and the times below are from before it. The sound was not judged by ear, and its delay was not measured.
+
 ## What was checked
 
 **Each frame was compared with the build from before this work** (`4d88581`): main memory, what the battery keeps, the picture,

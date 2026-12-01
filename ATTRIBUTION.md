@@ -87,7 +87,9 @@ It uses no other crate that is not its own.
 **The app uses [forge](https://github.com/emuforge/forge),** emuforge's shared parts, which is MPL-2.0.
 
 - The menu's font is from `font8x8` by Daniel Hepper, in the public domain.
-- The player's time, for cartridges with a clock, is read with `chrono` (MIT or Apache-2.0).
+- The player's time, for cartridges with a clock, is read with `jiff` (MIT or the Unlicense).
+- **The `pulseaudio` crate** by Colin Marc, MIT, makes and reads the messages for PulseAudio and PipeWire,
+  in forge's sound on Linux: <https://github.com/colinmarc/pulseaudio-rs>.
 - The gamepad mappings that `gilrs` has are from the SDL game controller database.
 - This software is based in part on the work of the Independent JPEG Group (through the
   `jpeg-encoder` crate, which writes screenshots).

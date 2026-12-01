@@ -16,7 +16,8 @@ homepage = "https://emuforge.org/emulators/snesemu/"
 publish = false
 
 [workspace.dependencies]
-# How all state is saved.
+# How all state is saved. Its commit is the one that snes-nec-gpl has, as both share its types. The apps' other
+# parts of forge can be newer.
 forge-state = { git = "https://github.com/emuforge/forge", rev = "3de3701a003746c8b8794ab3cd36033c9907e436" }
 # NEC's chips. **It is GPL-3.0-or-later, so only the apps use it,** and no crate in `crates/`. What is built
 # with it is GPL-3.0-or-later as a whole.
