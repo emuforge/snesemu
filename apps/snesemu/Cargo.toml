@@ -1,0 +1,17 @@
+[package]
+name = "snesemu"
+description = "snesemu's standalone mode: what forge needs to know of the Super Nintendo."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-app = { git = "https://github.com/emuforge/forge", rev = "fb2e9136aa113e5f1e3c2b92b161d25c225e3b12" }
+snesemu-core = { path = "../../crates/snesemu-core" }

@@ -1,0 +1,13 @@
+[package]
+name = "snes-cx4"
+description = "The Cx4 (HG51B169), a mathematics processor in cartridges."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "snes-ppu"
+description = "The picture: PPU1 and PPU2, drawn up to any dot."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

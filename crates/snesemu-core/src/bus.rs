@@ -1,0 +1,748 @@
+//! What the main processor is connected to, and time.
+//!
+//! **Time is in master clocks, and the main processor leads.** Each of its cycles first does what is
+//! due ([`Bus::begin`], one comparison), then takes its 6, 8 or 12 clocks, and then reads or writes
+//! at its end. When in a cycle that happens is not documented, so its end is a guess. What is
+//! due is of two kinds:
+//!
+//! - **Events** only change what can be seen: a new line, the NMI's and the IRQ's flag, and the
+//!   automatic reading of the pads. They can be brought up to date at any time ([`Bus::sync`]), and are
+//!   before every register is used and before interrupts are sampled.
+//! - **Pauses** stop the processor between two cycles: refresh, HDMA and DMA.
+//!
+//! The picture and the sound side catch up only when their registers are used, and at the end of a
+//! frame.
+//!
+//! The documents are the Super Famicom Development Wiki's "Timing", "Memory Mapping", "Registers" and
+//! "Open Bus" (anomie's documents, <https://wiki.superfamicom.org/timing>), the SNESdev Wiki's
+//! "Timing", "MMIO registers" and "Open bus" (<https://snes.nesdev.org/wiki/MMIO_registers>),
+//! and fullsnes (<https://problemkaputt.de/fullsnes.htm>), "SNES Timing H/V Events", "SNES PPU
+//! Interrupts" and "SNES Unpredictable Things". These are guesses, as they do not say or differ:
+//!
+//! - It is the second version of the processor's chip, with the first one's times for refresh and
+//!   HDMA. There are no others in the documents.
+//! - The first cycle begins at clock 0.
+//! - A read of TIMEUP in the first 4 clocks of its flag does not clear it. They say 4 to 8.
+//! - A read of RDNMI when its flag is just set is as any other.
+//! - $4218 to $421F all change at the end of the automatic reading, and turning it on or off while
+//!   it runs does nothing.
+//! - Main memory has one value everywhere when the console is turned on.
+
+use snes_65816::Interrupts;
+use snes_ppu::{Beam, Ppu, Region};
+
+use crate::cartridge::{Cartridge, PAGE_BITS, PAGES, Page, Video};
+use crate::chip::Chip;
+use crate::dma::Dma;
+use crate::input::Pads;
+use crate::math::Math;
+use crate::sound::Sound;
+
+/// A time that does not come.
+const NEVER: u64 = u64::MAX;
+
+/// The version of the processor's chip, as RDNMI has it.
+const CPU_VERSION: u8 = 2;
+
+const OFFSET: u32 = (1 << PAGE_BITS) - 1;
+const MAIN_MEMORY: usize = 0x2_0000;
+
+/// When things happen in a line, in clocks.
+mod at {
+    /// The picture chips' H-blank begins at dot 274, and ends at dot 1.
+    pub const H_BLANK: u64 = 274 * 4;
+    pub const H_BLANK_END: u64 = 4;
+    /// RDNMI's flag, in the first line of V-blank.
+    pub const NMI: u64 = 2;
+    /// HDMA begins its tables, in line 0, and sends, in the lines of the picture.
+    pub const HDMA_SETUP: u64 = 6 * 4;
+    pub const HDMA: u64 = 278 * 4;
+    /// The first refresh, and what each later one is the nearest to.
+    pub const FIRST_REFRESH: u64 = 538;
+    pub const REFRESH: u64 = 536;
+    /// The earliest start of the automatic reading, in the first line of V-blank, and the first one's.
+    pub const PADS: u64 = 130;
+    pub const FIRST_PADS: u64 = 298;
+}
+
+const REFRESH_CLOCKS: u64 = 40;
+/// How long the automatic reading takes, and what its starts are multiples of.
+const PADS_CLOCKS: u64 = 4224;
+const PADS_GRID: u64 = 256;
+/// How long TIMEUP's flag cannot be cleared.
+const TIMEUP_HELD: u64 = 4;
+
+/// What a page of addresses has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// Main memory from here on.
+    Main(u32),
+    Rom(u32),
+    Ram(u32),
+    /// Registers, and what is open between them.
+    Registers,
+    /// The cartridge's chip.
+    Chip,
+    Open,
+}
+
+/// A line, for finding IRQs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Line {
+    number: u16,
+    start: u64,
+    /// One of the two kinds of lines in which dot 153 has no IRQ.
+    skips_153: bool,
+}
+
+/// Everything but the main processor itself.
+#[derive(Clone, Debug)]
+pub struct Bus {
+    /// The master clock, from when the console was turned on.
+    pub(crate) clock: u64,
+    /// When something is next due before a cycle. It can be too early, and never too late.
+    next: u64,
+    /// The same without a DMA that waits to start.
+    pause: u64,
+    /// When the next event is.
+    event: u64,
+    /// The main processor's cycles, which the multiplier counts.
+    cycles: u64,
+    /// The last byte on the main processor's bus.
+    pub(crate) open_bus: u8,
+    main: Box<[u8; MAIN_MEMORY]>,
+    /// WMADD.
+    main_address: u32,
+    places: Box<[Place; PAGES]>,
+    /// How many clocks an access takes. For registers it is 0, as it depends on which one it is.
+    speeds: Box<[u8; PAGES]>,
+
+    pub(crate) cartridge: Cartridge,
+    pub(crate) chip: Option<Chip>,
+    /// When its interrupt can next change, and what it was then.
+    chip_at: u64,
+    chip_irq: bool,
+    pub(crate) ppu: Ppu,
+    pub(crate) sound: Sound,
+    pub(crate) pads: Pads,
+    pub(crate) dma: Dma,
+    math: Math,
+
+    line: Line,
+    previous: Line,
+    line_end: u64,
+    vblank: bool,
+    /// How many pictures were finished.
+    pub(crate) frames: u64,
+    /// NMITIMEN, WRIO, HTIME and VTIME.
+    enabled: u8,
+    io: u8,
+    h_time: u16,
+    v_time: u16,
+    nmi_at: u64,
+    /// RDNMI's flag, and the processor's own latch, which an edge sets.
+    nmi_flag: bool,
+    nmi_line: bool,
+    nmi_latch: bool,
+    irq_at: u64,
+    /// TIMEUP's flag, and when it was set.
+    irq_flag: bool,
+    irq_since: u64,
+    refresh_at: u64,
+    last_refresh: u64,
+    hdma_at: u64,
+    pads_at: u64,
+    /// When the last automatic reading began, if there was one since power-on or reset.
+    last_pads: Option<u64>,
+    /// HVBJOY's lowest bit.
+    pads_busy: bool,
+    joypads: [u16; 2],
+}
+
+impl Bus {
+    /// A console that was just turned on.
+    pub(crate) fn new(cartridge: Cartridge, video: Video, fill: u8) -> Self {
+        let region = match video {
+            Video::Ntsc => Region::Ntsc,
+            Video::Pal => Region::Pal,
+        };
+        let line = Line { number: 0, start: 0, skips_153: false };
+        let mut bus = Self {
+            clock: 0,
+            next: 0,
+            pause: 0,
+            event: 0,
+            cycles: 0,
+            open_bus: 0,
+            main: Box::new([fill; MAIN_MEMORY]),
+            main_address: 0,
+            places: Box::new([Place::Open; PAGES]),
+            speeds: Box::new([8; PAGES]),
+            chip: cartridge.chip().map(|kind| Chip::new(kind, video, cartridge.rom_size())),
+            chip_at: NEVER,
+            chip_irq: false,
+            cartridge,
+            ppu: Ppu::new(region),
+            sound: Sound::new(video),
+            pads: Pads::default(),
+            dma: Dma::new(),
+            math: Math::new(),
+            line,
+            previous: line,
+            line_end: 0,
+            vblank: false,
+            frames: 0,
+            enabled: 0,
+            io: 0xFF,
+            h_time: 0x1FF,
+            v_time: 0x1FF,
+            nmi_at: NEVER,
+            nmi_flag: false,
+            nmi_line: false,
+            nmi_latch: false,
+            irq_at: NEVER,
+            irq_flag: false,
+            irq_since: 0,
+            refresh_at: at::FIRST_REFRESH,
+            last_refresh: 0,
+            hdma_at: at::HDMA_SETUP,
+            pads_at: NEVER,
+            last_pads: None,
+            pads_busy: false,
+            joypads: [0; 2],
+        };
+        bus.line_end = u64::from(bus.ppu.line_clocks(0));
+        bus.map();
+        bus.set_fast_rom(false);
+        bus.look_at_chip();
+        bus
+    }
+
+    /// The reset button. The console starts again at line 0, and memory stays as it is.
+    pub(crate) fn reset(&mut self) {
+        self.sync();
+        self.run_chip();
+        if let Some(chip) = &mut self.chip {
+            chip.reset(self.clock);
+        }
+        self.sound.reset(self.clock);
+        self.ppu.reset();
+        self.dma.reset();
+        self.pads.write_strobe(false);
+        let line = Line { number: 0, start: self.clock, skips_153: false };
+        (self.line, self.previous) = (line, line);
+        self.line_end = self.clock + u64::from(self.ppu.line_clocks(0));
+        self.vblank = false;
+        self.main_address = 0;
+        (self.enabled, self.io) = (0, 0xFF);
+        (self.nmi_at, self.irq_at, self.pads_at) = (NEVER, NEVER, NEVER);
+        // WRIO's highest bit is also the picture chips' latch pin.
+        self.ppu.set_latch_pin(true, Beam::new(0, 0));
+        (self.nmi_flag, self.nmi_line, self.nmi_latch, self.irq_flag) =
+            (false, false, false, false);
+        (self.pads_busy, self.joypads) = (false, [0; 2]);
+        self.refresh_at = self.clock + at::FIRST_REFRESH;
+        self.hdma_at = self.clock + at::HDMA_SETUP;
+        self.last_pads = None;
+        self.set_fast_rom(false);
+        self.look_at_chip();
+    }
+
+    fn map(&mut self) {
+        for (page, place) in self.places.iter_mut().enumerate() {
+            let address = (page << PAGE_BITS) as u32;
+            let (bank, low) = (address >> 16, address & 0xFFFF);
+            *place = match (bank, low) {
+                (0x7E..=0x7F, _) => Place::Main(address & 0x1_FFFF),
+                (0x00..=0x3F | 0x80..=0xBF, 0x0000) => Place::Main(0),
+                (0x00..=0x3F | 0x80..=0xBF, 0x2000 | 0x4000) => Place::Registers,
+                _ if self.chip.as_ref().is_some_and(|chip| chip.answers(address)) => Place::Chip,
+                _ => match self.cartridge.page(address) {
+                    Page::Rom(start) => Place::Rom(start),
+                    Page::Ram(start) => Place::Ram(start),
+                    Page::Nothing => Place::Open,
+                },
+            };
+        }
+    }
+
+    /// Writes MEMSEL ("Memory Mapping").
+    fn set_fast_rom(&mut self, fast: bool) {
+        for (page, speed) in self.speeds.iter_mut().enumerate() {
+            let address = (page << PAGE_BITS) as u32;
+            let (bank, low) = (address >> 16, address & 0xFFFF);
+            *speed = match (bank, low) {
+                (0x00..=0x3F | 0x80..=0xBF, 0x2000) => 6,
+                (0x00..=0x3F | 0x80..=0xBF, 0x4000) => 0,
+                (0x80..=0xBF, 0x8000..) | (0xC0..=0xFF, _) if fast => 6,
+                _ => 8,
+            };
+        }
+    }
+
+    // Time.
+
+    /// Works out when something is next due, after any of the times has changed.
+    pub(crate) fn arm(&mut self) {
+        self.event =
+            self.line_end.min(self.nmi_at).min(self.irq_at).min(self.pads_at).min(self.chip_at);
+        self.pause = self.event.min(self.refresh_at).min(self.hdma_at);
+        self.next = if self.dma.started != 0 { 0 } else { self.pause };
+    }
+
+    /// The first time at which a DMA has to look up.
+    pub(crate) fn next_pause(&self) -> u64 {
+        self.pause
+    }
+
+    /// Begins a cycle of the main processor, and takes its clocks.
+    #[inline(always)]
+    fn begin(&mut self, clocks: u64) {
+        if self.clock >= self.next {
+            self.due(clocks);
+        }
+        self.clock += clocks;
+        self.cycles += 1;
+    }
+
+    /// Does all that is due before a cycle of so many clocks.
+    #[cold]
+    #[inline(never)]
+    fn due(&mut self, clocks: u64) {
+        self.pause_dma();
+        if self.dma.started != 0 {
+            if self.dma.delay != 0 {
+                self.dma.delay -= 1;
+            } else {
+                self.run_dma(clocks);
+                // What came up at its end.
+                self.pause_dma();
+            }
+        }
+        self.arm();
+    }
+
+    /// Does what is due, but for DMA. It also comes in the middle of one.
+    pub(crate) fn pause_dma(&mut self) {
+        while self.clock >= self.pause {
+            self.sync();
+            if self.clock >= self.refresh_at {
+                self.last_refresh = self.refresh_at;
+                self.refresh_at = NEVER;
+                self.clock += REFRESH_CLOCKS;
+            } else if self.clock >= self.hdma_at {
+                let is_setup = self.hdma_at == self.line.start + at::HDMA_SETUP;
+                self.hdma_at = if is_setup { self.line.start + at::HDMA } else { NEVER };
+                if is_setup {
+                    self.set_up_hdma();
+                } else {
+                    self.run_hdma();
+                }
+            }
+            self.arm();
+        }
+    }
+
+    /// Brings all events up to now, in their order.
+    #[inline]
+    pub(crate) fn sync(&mut self) {
+        while self.clock >= self.event {
+            self.run_event();
+        }
+    }
+
+    #[cold]
+    fn run_event(&mut self) {
+        let now = self.event;
+        if now == self.line_end {
+            self.start_line();
+        } else if now == self.nmi_at {
+            self.nmi_at = NEVER;
+            self.nmi_flag = true;
+            self.update_nmi();
+        } else if now == self.irq_at {
+            self.irq_flag = true;
+            self.irq_since = now;
+            self.find_irq(now + 1);
+        } else if now == self.chip_at {
+            self.run_chip();
+        } else if self.pads_busy {
+            self.pads_busy = false;
+            self.pads_at = NEVER;
+            self.joypads = self.pads.finish_automatic();
+        } else {
+            self.last_pads = Some(now);
+            self.pads_at = NEVER;
+            if self.enabled & 0x01 != 0 {
+                self.pads_busy = true;
+                self.pads_at = now + PADS_CLOCKS;
+                self.pads.start_automatic();
+            }
+        }
+        self.arm();
+    }
+
+    fn start_line(&mut self) {
+        let start = self.line_end;
+        let was_vblank = self.vblank;
+        let number = match self.line.number + 1 {
+            number if number < self.ppu.frame_lines() => number,
+            _ => 0,
+        };
+        if number == 0 {
+            self.ppu.start_frame();
+        }
+        self.vblank = number != 0 && (was_vblank || number >= self.ppu.vblank_line());
+        let clocks = u64::from(self.ppu.line_clocks(number));
+        self.line_end = start + clocks;
+        self.previous = self.line;
+        let skips_153 = number + 1 == self.ppu.frame_lines() || clocks < 1364;
+        self.line = Line { number, start, skips_153 };
+
+        if self.vblank && !was_vblank {
+            self.frames += 1;
+            self.nmi_at = start + at::NMI;
+            self.pads_at = match self.last_pads {
+                None => start + at::FIRST_PADS,
+                // The first multiple of 256 clocks after the last one that is late enough.
+                Some(last) => {
+                    let steps = (start + at::PADS).saturating_sub(last).div_ceil(PADS_GRID);
+                    last + steps * PADS_GRID
+                }
+            };
+        }
+        if number == 0 {
+            self.nmi_flag = false;
+            self.update_nmi();
+        }
+        self.hdma_at = match number {
+            0 => start + at::HDMA_SETUP,
+            _ if self.vblank => NEVER,
+            _ => start + at::HDMA,
+        };
+        // The nearest multiple of 8 clocks after the last one.
+        let steps = (start + at::REFRESH - self.last_refresh + 4) / 8;
+        self.refresh_at = self.last_refresh + steps * 8;
+        self.find_irq(start);
+    }
+
+    /// Finishes what a front end uses of a frame: its picture and sound.
+    pub(crate) fn finish_frame(&mut self) {
+        self.sync();
+        self.ppu.catch_up(self.beam());
+        self.sound.catch_up(self.clock);
+        // It can change the memory that is kept.
+        self.run_chip();
+    }
+
+    /// Brings the chip up to now.
+    fn run_chip(&mut self) {
+        if let Some(chip) = &mut self.chip {
+            let (rom, ram) = self.cartridge.memories();
+            chip.run_to(self.clock, rom, ram);
+            self.look_at_chip();
+        }
+    }
+
+    /// Takes the chip's interrupt, and when it can next change. That is never now, so that time goes on.
+    fn look_at_chip(&mut self) {
+        if let Some(chip) = &self.chip {
+            self.chip_irq = chip.irq();
+            self.chip_at = chip.next_event().map_or(NEVER, |time| time.max(self.clock + 1));
+        }
+        self.arm();
+    }
+
+    #[inline(never)]
+    fn read_chip(&mut self, address: u32) -> u8 {
+        let Some(chip) = &mut self.chip else { return self.open_bus };
+        let plain = chip.is_plain(address);
+        let (rom, ram) = self.cartridge.memories();
+        let value = chip.read(address, self.clock, rom, ram).unwrap_or(self.open_bus);
+        if !plain {
+            self.look_at_chip();
+        }
+        value
+    }
+
+    #[inline(never)]
+    fn write_chip(&mut self, address: u32, value: u8) {
+        if let Some(chip) = &mut self.chip {
+            let plain = chip.is_plain(address);
+            let (rom, ram) = self.cartridge.memories();
+            chip.write(address, value, self.clock, rom, ram);
+            if !plain {
+                self.look_at_chip();
+            }
+        }
+    }
+
+    fn beam(&self) -> Beam {
+        Beam::new(self.line.number, (self.clock - self.line.start) as u16)
+    }
+
+    // Interrupts.
+
+    /// An NMI comes when both the flag and its switch are on, and they were not before.
+    fn update_nmi(&mut self) {
+        let line = self.nmi_flag && self.enabled & 0x80 != 0;
+        self.nmi_latch |= line && !self.nmi_line;
+        self.nmi_line = line;
+    }
+
+    /// When a line has its IRQ, if it has one.
+    fn irq_in(&self, line: Line, before: Line) -> Option<u64> {
+        let (by_h, by_v) = (self.enabled & 0x10 != 0, self.enabled & 0x20 != 0);
+        let h = if by_h { self.h_time } else { 0 };
+        if !(by_h || by_v) || h > 339 || by_v && self.v_time != line.number {
+            return None;
+        }
+        if h == 153 && line.skips_153 {
+            return None;
+        }
+        Some(match h {
+            0 if line.start == before.start => line.start + 10,
+            0 => before.start + 1374,
+            _ => line.start + 14 + 4 * u64::from(h),
+        })
+    }
+
+    /// Finds the next IRQ at or after a time. The end of a line's IRQs can be in the next line, so the line
+    /// before counts too. It is found again for each new line.
+    fn find_irq(&mut self, from: u64) {
+        // Which line was before the last one does not matter: its first dot is over.
+        let last = match self.h_time {
+            0 => None,
+            _ if self.enabled & 0x10 == 0 => None,
+            _ => self.irq_in(self.previous, self.previous),
+        };
+        let this = self.irq_in(self.line, self.previous);
+        let next = [last, this].into_iter().flatten().filter(|&time| time >= from).min();
+        self.irq_at = next.unwrap_or(NEVER);
+    }
+
+    fn write_enabled(&mut self, value: u8) {
+        self.enabled = value;
+        if value & 0x30 == 0 {
+            self.irq_flag = false;
+        }
+        self.update_nmi();
+        self.change_irq();
+    }
+
+    /// After a change of the IRQ's settings. One at this very clock still comes.
+    fn change_irq(&mut self) {
+        self.find_irq(self.clock);
+        self.arm();
+    }
+
+    // Memory.
+
+    /// Reads a byte, without its time.
+    #[inline(always)]
+    pub(crate) fn load(&mut self, address: u32) -> u8 {
+        let offset = address & OFFSET;
+        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
+            Place::Main(start) => self.main[(start + offset) as usize % MAIN_MEMORY],
+            Place::Rom(start) => self.cartridge.rom(start + offset).unwrap_or(self.open_bus),
+            Place::Ram(start) => self.cartridge.ram(start + offset),
+            Place::Registers => self.read_register(address as u16),
+            Place::Chip => self.read_chip(address),
+            Place::Open => self.open_bus,
+        }
+    }
+
+    /// Writes a byte, without its time.
+    #[inline(always)]
+    pub(crate) fn store(&mut self, address: u32, value: u8) {
+        let offset = address & OFFSET;
+        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
+            Place::Main(start) => self.main[(start + offset) as usize % MAIN_MEMORY] = value,
+            Place::Ram(start) => self.cartridge.set_ram(start + offset, value),
+            Place::Registers => self.write_register(address as u16, value),
+            Place::Chip => self.write_chip(address, value),
+            Place::Rom(_) | Place::Open => {}
+        }
+    }
+
+    #[inline(always)]
+    fn clocks(&self, address: u32) -> u64 {
+        match self.speeds[(address >> PAGE_BITS) as usize % PAGES] {
+            0 if address & 0xFE00 == 0x4000 => 12,
+            0 => 6,
+            clocks => clocks.into(),
+        }
+    }
+
+    #[inline(never)]
+    fn read_register(&mut self, address: u16) -> u8 {
+        self.sync();
+        let open = self.open_bus;
+        match address {
+            0x2100..=0x21FF => self.read_b(address as u8),
+            0x4016 => open & 0xFC | self.pads.read(0),
+            // Three bits are always set.
+            0x4017 => open & 0xE0 | 0x1C | self.pads.read(1),
+            0x4210 => {
+                let flag = u8::from(self.nmi_flag) << 7;
+                self.nmi_flag = false;
+                self.update_nmi();
+                flag | open & 0x70 | CPU_VERSION
+            }
+            0x4211 => {
+                // It also shows the cartridge's line, which reading does not clear ("Timing").
+                let flag = u8::from(self.irq_flag || self.chip_irq) << 7;
+                if self.clock >= self.irq_since + TIMEUP_HELD {
+                    self.irq_flag = false;
+                }
+                flag | open & 0x7F
+            }
+            0x4212 => {
+                let clock = self.clock - self.line.start;
+                let h_blank = !(at::H_BLANK_END..at::H_BLANK).contains(&clock);
+                u8::from(self.vblank) << 7
+                    | u8::from(h_blank) << 6
+                    | open & 0x3E
+                    | u8::from(self.pads_busy)
+            }
+            // No device pulls the two lines low.
+            0x4213 => self.io,
+            0x4214..=0x4217 => self.math.read(address, self.cycles),
+            0x4218..=0x421B => {
+                let pad = self.joypads[usize::from(address >> 1 & 1)].to_le_bytes();
+                pad[usize::from(address & 1)]
+            }
+            0x421C..=0x421F => 0,
+            0x4300..=0x437F => self.dma.read(address).unwrap_or(open),
+            _ if self.has_chip_register(address) => self.read_chip(address.into()),
+            _ => open,
+        }
+    }
+
+    #[inline(never)]
+    fn write_register(&mut self, address: u16, value: u8) {
+        self.sync();
+        match address {
+            0x2100..=0x21FF => self.write_b(address as u8, value),
+            0x4016 => self.pads.write_strobe(value & 1 != 0),
+            0x4200 => self.write_enabled(value),
+            0x4201 => {
+                self.io = value;
+                // It latches the counters one dot later than a read of $2137 would.
+                let last = (self.line_end - self.line.start - 1) as u16;
+                let beam = self.beam();
+                let at = Beam::new(beam.line, (beam.clock + 4).min(last));
+                self.ppu.set_latch_pin(value & 0x80 != 0, at);
+            }
+            0x4202..=0x4206 => self.math.write(address, value, self.cycles),
+            0x4207..=0x420A => {
+                let time = if address < 0x4209 { &mut self.h_time } else { &mut self.v_time };
+                *time = match address & 1 {
+                    1 => *time & 0x100 | u16::from(value),
+                    _ => *time & 0x0FF | u16::from(value & 1) << 8,
+                };
+                self.change_irq();
+            }
+            0x420B => {
+                self.dma.start(value);
+                self.arm();
+            }
+            0x420C => self.dma.hdma = value,
+            0x420D => self.set_fast_rom(value & 1 != 0),
+            0x4300..=0x437F => self.dma.write(address, value),
+            _ if self.has_chip_register(address) => self.write_chip(address.into(), value),
+            _ => {}
+        }
+    }
+
+    fn has_chip_register(&self, address: u16) -> bool {
+        self.chip.as_ref().is_some_and(|chip| chip.has_register(address))
+    }
+
+    /// Reads from the B-bus, $2100 to $21FF.
+    pub(crate) fn read_b(&mut self, address: u8) -> u8 {
+        self.sync();
+        match address {
+            0x00..=0x3F => self.ppu.read(address, self.beam(), self.open_bus),
+            0x40..=0x7F => self.sound.read_port(address.into(), self.clock),
+            0x80 => {
+                let value = self.main[self.main_address as usize % MAIN_MEMORY];
+                self.move_main_address();
+                value
+            }
+            _ => self.open_bus,
+        }
+    }
+
+    /// Writes to the B-bus.
+    pub(crate) fn write_b(&mut self, address: u8, value: u8) {
+        self.sync();
+        let byte = u32::from(value);
+        match address {
+            0x00..=0x3F => self.ppu.write(address, value, self.beam()),
+            0x40..=0x7F => self.sound.write_port(address.into(), value, self.clock),
+            0x80 => {
+                self.main[self.main_address as usize % MAIN_MEMORY] = value;
+                self.move_main_address();
+            }
+            0x81 => self.main_address = self.main_address & 0x1_FF00 | byte,
+            0x82 => self.main_address = self.main_address & 0x1_00FF | byte << 8,
+            0x83 => self.main_address = self.main_address & 0x0_FFFF | (byte & 1) << 16,
+            _ => {}
+        }
+    }
+
+    fn move_main_address(&mut self) {
+        self.main_address = (self.main_address + 1) % MAIN_MEMORY as u32;
+    }
+
+    /// The main memory, for tests and tools.
+    pub(crate) fn main_memory(&self) -> &[u8] {
+        &*self.main
+    }
+}
+
+impl snes_65816::Bus for Bus {
+    #[inline(always)]
+    fn read(&mut self, address: u32) -> u8 {
+        self.begin(self.clocks(address));
+        self.open_bus = self.load(address);
+        self.open_bus
+    }
+
+    fn read_vector(&mut self, address: u32) -> u8 {
+        self.begin(self.clocks(address));
+        let replaced = self.chip.as_mut().and_then(|chip| {
+            let (rom, ram) = self.cartridge.memories();
+            chip.vector(address, self.clock, rom, ram)
+        });
+        self.look_at_chip();
+        self.open_bus = replaced.unwrap_or_else(|| self.load(address));
+        self.open_bus
+    }
+
+    #[inline(always)]
+    fn write(&mut self, address: u32, value: u8) {
+        self.begin(self.clocks(address));
+        self.open_bus = value;
+        self.store(address, value);
+    }
+
+    #[inline(always)]
+    fn idle(&mut self) {
+        self.begin(6);
+    }
+
+    #[inline(always)]
+    fn interrupts(&mut self) -> Interrupts {
+        self.sync();
+        Interrupts { nmi: self.nmi_latch, irq: self.irq_flag || self.chip_irq }
+    }
+
+    fn acknowledge_nmi(&mut self) {
+        self.nmi_latch = false;
+    }
+}
+
+#[cfg(test)]
+mod tests;

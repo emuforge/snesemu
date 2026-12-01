@@ -1,0 +1,22 @@
+[package]
+name = "snesemu-core"
+description = "The Super Nintendo Entertainment System as a library: a core that any front end can be built on."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+snes-65816 = { path = "../snes-65816" }
+snes-cx4 = { path = "../snes-cx4" }
+snes-dsp = { path = "../snes-dsp" }
+snes-gsu = { path = "../snes-gsu" }
+snes-ppu = { path = "../snes-ppu" }
+snes-sa1 = { path = "../snes-sa1" }
+snes-spc700 = { path = "../snes-spc700" }

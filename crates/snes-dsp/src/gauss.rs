@@ -1,0 +1,111 @@
+//! The interpolation, and the one place where its table is made.
+//!
+//! # The table is an approximation
+//!
+//! **[`TABLE`] does not have the chip's values.** The chip has 512 entries, and no
+//! description was used that gives them all, so they are a gap. In their place is our own
+//! smooth window with the same use and scale: the cubic B-spline, whose four weights are
+//!
+//! ```text
+//! (1 - t)^3 / 6,  (3t^3 - 6t^2 + 4) / 6,  (-3t^3 + 3t^2 + 3t + 1) / 6,  t^3 / 6
+//! ```
+//!
+//! It is shaped like a Gaussian curve, spans four samples, and always adds up to 1. **It has no
+//! constant that could be fitted to the chip, and it was not compared with a table of the
+//! chip's values.** Position `x` of 256 is at `t = (x + 0.5) / 256`, so that the table is the
+//! same from both sides. Each entry is its weight times $800, rounded to the nearest.
+//!
+//! The difference can be heard in principle: in how much of the high frequencies is left.
+//! Voices that are not noise differ from the chip's in their samples, and so do VxOUTX,
+//! what pitch modulation does, and what the echo writes to RAM. fullsnes says that the
+//! chip's table overflows for three samples of -$4000. The arithmetic here has that overflow,
+//! but this table reaches it at other positions than the chip's, or at none.
+//! **To replace the table, only `make` has to change.**
+//!
+//! It is made with whole numbers when this is compiled, so every machine has the same one.
+
+/// Makes the table. See above: it is an approximation.
+const fn make() -> [i16; 512] {
+    let mut table = [0; 512];
+    let mut x = 0;
+    while x < 256 {
+        // t is u / 512, so that what is divided by 6 * 512^3 is a whole number.
+        let (u, one) = (2 * x as i64 + 1, 512);
+        let divisor = 6 * one * one * one;
+        let outer = u * u * u;
+        let inner = -3 * u * u * u + 3 * u * u * one + 3 * u * one * one + one * one * one;
+        table[x] = ((outer * 0x800 * 2 + divisor) / (divisor * 2)) as i16;
+        table[256 + x] = ((inner * 0x800 * 2 + divisor) / (divisor * 2)) as i16;
+        x += 1;
+    }
+    table
+}
+
+/// The 512 entries.
+pub(crate) static TABLE: [i16; 512] = make();
+
+/// Makes one 15-bit sample from four, with the oldest first. `fraction` is how far it is from
+/// the second to the third, in 1/256.
+///
+/// The widths are those of fullsnes, "4-Point Gaussian Interpolation": 16-bit products and
+/// sums, where the sum of the first three wraps, the last addition is clamped, and then the
+/// lowest bit is dropped. anomie's S-DSP document has the same wrap and clamp, but shifts
+/// each product to 15 bits. That can give another lowest bit. fullsnes gives the width of
+/// each step, and the FIR filter, where the two agree, also drops its lowest bit
+/// at the end.
+#[inline]
+pub(crate) fn interpolate(samples: [i16; 4], fraction: usize) -> i32 {
+    let product = |entry: usize, sample: i16| (i32::from(TABLE[entry]) * i32::from(sample)) >> 10;
+    let sum = product(255 - fraction, samples[0])
+        + product(511 - fraction, samples[1])
+        + product(256 + fraction, samples[2]);
+    crate::clamp16(i32::from(sum as i16) + product(fraction, samples[3])) >> 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_rises_and_each_four_entries_add_up_to_about_800() {
+        assert!(TABLE.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(TABLE[0] >= 0);
+        for x in 0..256 {
+            let sum = TABLE[x] + TABLE[255 - x] + TABLE[256 + x] + TABLE[511 - x];
+            assert!((0x7FE..=0x802).contains(&sum), "{x} has {sum:03X}");
+        }
+    }
+
+    #[test]
+    fn the_sum_of_three_wraps_and_the_last_addition_is_clamped() {
+        let mut clamped = 0;
+        for fraction in 0..256 {
+            let three = TABLE[255 - fraction] + TABLE[511 - fraction] + TABLE[256 + fraction];
+            let all = three + TABLE[fraction];
+            // With the lowest sample, each product is -16 times its entry.
+            let expected = if three > 0x800 {
+                0x3FF8
+            } else if all > 0x800 {
+                clamped += 1;
+                -0x4000
+            } else {
+                -8 * i32::from(all)
+            };
+            assert_eq!(interpolate([-0x4000; 4], fraction), expected, "position {fraction}");
+        }
+        assert!(clamped > 0);
+    }
+
+    #[test]
+    fn interpolation_takes_the_entries_in_the_documented_order() {
+        for fraction in 0..256 {
+            for (place, entry) in
+                [255 - fraction, 511 - fraction, 256 + fraction, fraction].into_iter().enumerate()
+            {
+                let mut samples = [0; 4];
+                samples[place] = 0x400;
+                assert_eq!(interpolate(samples, fraction), i32::from(TABLE[entry]) >> 1);
+            }
+        }
+    }
+}

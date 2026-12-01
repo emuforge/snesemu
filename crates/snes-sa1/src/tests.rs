@@ -1,0 +1,375 @@
+//! Random machines: the same in any pieces, with and without passing waits, and after copies. And
+//! what [`Sa1::next_event`] gives is never too late.
+
+use super::*;
+
+/// Numbers that look random, and are the same each time (xorshift).
+#[derive(Clone)]
+struct Random(u64);
+
+impl Random {
+    /// They start in the same way for seeds that are close, so the first ones are not used.
+    fn new(seed: u64) -> Self {
+        let mut random = Self((seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        (0..8).for_each(|_| _ = random.next());
+        random
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        (self.next() >> 8) % limit
+    }
+
+    fn byte(&mut self) -> u8 {
+        (self.next() >> 24) as u8
+    }
+
+    fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
+        choices[self.below(choices.len() as u64) as usize]
+    }
+}
+
+/// What the main processor does.
+#[derive(Clone, Copy, Debug)]
+enum Access {
+    Read(u32),
+    Write(u32, u8),
+    Vector(u32),
+    Uses(Uses),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Machine {
+    chip: Sa1,
+    rom: Vec<u8>,
+    ram: Vec<u8>,
+}
+
+impl Machine {
+    fn run(&mut self, clock: u64) {
+        self.chip.run_to(clock, &self.rom, &mut self.ram);
+    }
+
+    fn access(&mut self, access: Access, clock: u64) -> Option<u8> {
+        let Self { chip, rom, ram } = self;
+        match access {
+            Access::Read(address) => chip.read(address, clock, rom, ram),
+            Access::Vector(address) => chip.vector(address, clock, rom, ram),
+            Access::Write(address, value) => {
+                chip.write(address, value, clock, rom, ram);
+                None
+            }
+            Access::Uses(uses) => {
+                chip.set_main_uses(uses, clock, rom, ram);
+                None
+            }
+        }
+    }
+
+    /// Runs up to a time in random pieces, or clock by clock.
+    fn run_in_pieces(&mut self, clock: u64, random: &mut Random, longest: u64) {
+        while self.chip.time() < clock {
+            let piece = 1 + random.below(longest);
+            self.run((self.chip.time() + piece).min(clock));
+        }
+    }
+}
+
+/// Some instructions that use the SA-1's hardware, or anything.
+fn instruction(random: &mut Random, code: &mut Vec<u8>) {
+    let mut store = |register: u16, value: u8| {
+        let [low, high] = register.to_le_bytes();
+        code.extend([0xA9, value, 0x8D, low, high]);
+    };
+    let [first, second] = [random.byte(), random.byte()];
+    match random.below(20) {
+        // An IRQ or a message for the main processor.
+        0 => store(0x2209, first),
+        // Interrupts on, and flags cleared.
+        1 => store(0x220A, first & 0xF0),
+        2 => store(0x220B, first | 0x60),
+        // The timer, often with a small H.
+        3 => {
+            store(0x2210, first & 0x83);
+            store(0x2212, second);
+            store(0x2213, 0);
+        }
+        // A normal DMA of up to 127 bytes.
+        4 => {
+            store(0x2230, 0x80 | first & 0x47);
+            store(0x2238, second & 0x7F);
+            store(0x2239, 0);
+            store(0x2236, first);
+            store(0x2237, second);
+        }
+        // A conversion, of either type.
+        5 => {
+            store(0x2230, random.pick(&[0x30, 0xB0, 0xA0]));
+            store(0x2231, first & 0x1F);
+            store(0x2236, second);
+        }
+        6 => store(0x2240 | u16::from(first & 0xF) | 7, second),
+        7 => store(0x2250 + u16::from(first % 12), second),
+        8 => store(random.pick(&[0x2225, 0x2227, 0x222A, 0x223F]), first | 0x80),
+        9 => store(0x2200 | u16::from(first & 0x7F), second),
+        // LDA of a register, or of anything.
+        10 => code.extend([0xAD, first % 16, 0x23]),
+        11 => code.extend([0xAF, first, second, random.byte()]),
+        // STA, INC and JSR (a,x) with memory or registers.
+        12 => code.extend([0x8D, first, 0x30 | second & 7]),
+        13 => code.extend([0xEE, first, 0x60 | second & 0x1F]),
+        14 => code.extend([random.pick(&[0x22, 0xFC, 0x20]), first, 0x80 | second & 0x1F]),
+        // REP, SEP, XCE, CLI, TCS and MVN.
+        15 => code.extend([random.pick(&[0xC2, 0xE2]), first & 0x35]),
+        16 => code.extend(random.pick(&[[0x18, 0xFB], [0x58, 0x58], [0x5B, 0x1B], [0x9A, 0xEA]])),
+        17 => code.extend([0x54, random.pick(&[0x00, 0x40, 0x60]), random.pick(&[0, 0x40, 0x60])]),
+        // WAI, in a short loop or not.
+        18 => code.extend([0xCB, random.pick(&[0x80, 0xEA]), random.pick(&[0xFD, 0xEA])]),
+        // Anything. STP is rare enough here.
+        _ => code.extend([first, second]),
+    }
+}
+
+/// A machine that can do anything. Its SA-1 is let go at clock 8.
+fn machine(random: &mut Random) -> Machine {
+    let rom_size = random.pick(&[0x8000, 0xFFFF, 0x1_0000, 0x1_8000, 0x10_0000, 0x18_0001]);
+    let ram_size = random.pick(&[0, 1, 0x7FF, 0x2000, 0x3001, 0x2_0000, 0x4_0000]);
+    let mut rom = Vec::new();
+    while rom.len() < 0x8000 {
+        instruction(random, &mut rom);
+    }
+    rom.truncate(0x8000);
+    // BRK and COP start somewhere in the program.
+    for at in [0x7FE4, 0x7FE6, 0x7FF4] {
+        rom[at + 1] = 0x80 | random.byte() & 0x3F;
+    }
+    rom.resize(rom_size, 0x1A);
+    let ram = (0..ram_size).map(|_| random.byte()).collect();
+    let region = random.pick(&[Region::Ntsc, Region::Pal]);
+    let mut machine = Machine { chip: Sa1::new(region), rom, ram };
+    let i_ram: Vec<_> = (0..0x800).map(|_| random.byte()).collect();
+    assert!(machine.chip.load_i_ram(&i_ram));
+    for register in 0x2203..0x2209 {
+        let value = 0x80 | random.byte() & 0x3F;
+        machine.access(Access::Write(register, value), 0);
+    }
+    let writes = [(0x2201, 0xA0), (0x2226, 0x80), (0x2228, 0), (0x2229, 0xFF), (0x2200, 0)];
+    for (register, value) in writes {
+        machine.access(Access::Write(register, value), 8);
+    }
+    machine
+}
+
+fn access(random: &mut Random) -> Access {
+    let [value, other] = [random.byte(), random.byte()];
+    let low = u32::from(value) | u32::from(other) << 8;
+    let memory = random.pick(&[0x3000 | low & 0x7FF, 0x6000 | low & 0x1FFF, 0x40_0000 | low]);
+    match random.below(16) {
+        // Control: mostly with the program running, and at times in its reset, or waiting.
+        0 | 1 => Access::Write(0x2200, value & 0x9F),
+        2 => Access::Write(0x2200, random.pick(&[0x20, 0x40, 0x60, 0x00])),
+        3 => Access::Write(0x2201, random.pick(&[0x00, 0x20, 0x80, 0xA0])),
+        4 | 5 => Access::Write(0x2202, value),
+        6 => Access::Write(0x2200 | u32::from(value & 0x3F), other),
+        7 => Access::Write(0x2231 + u32::from(value) % 7, other & 0x7F),
+        8 | 9 => Access::Write(memory, random.byte()),
+        10 => Access::Read(0x2300),
+        11 => Access::Vector(0xFFE0 | low & 0xF),
+        12 => Access::Uses(Uses { rom: low & 1 != 0, bw_ram: low & 2 != 0, i_ram: low & 4 != 0 }),
+        13 => Access::Read(low | u32::from(random.byte()) << 16),
+        _ => Access::Read(memory),
+    }
+}
+
+/// Accesses with their times. Some come at the same time, and most soon after each other.
+fn accesses(random: &mut Random, count: usize) -> Vec<(u64, Access)> {
+    let mut clock = 8;
+    let mut next = || {
+        clock += random.pick(&[0, 1, 6, 8, 8, 8, 30, 100, 500, 3000]);
+        (clock, access(random))
+    };
+    (0..count).map(|_| next()).collect()
+}
+
+/// How often the random machines were in states that need care.
+#[derive(Debug, Default)]
+struct Seen {
+    ahead: u64,
+    held_memory_or_register: u64,
+    dma: u64,
+    first_tile: u64,
+    tiles: u64,
+    waits: u64,
+    stopped: u64,
+    irqs: u64,
+}
+
+impl Seen {
+    fn look(&mut self, chip: &Sa1) {
+        let is_ahead = chip.processor_time() > chip.time();
+        self.ahead += u64::from(is_ahead);
+        self.held_memory_or_register += u64::from(chip.chip.held != Held::EMPTY);
+        self.dma += u64::from(chip.chip.dma.transfer.is_some());
+        let ready = chip.chip.dma.conversion.as_ref().map(|it| it.ready);
+        self.first_tile += u64::from(ready.is_some_and(|ready| ready != NEVER));
+        self.tiles += u64::from(ready == Some(NEVER));
+        self.waits += u64::from(chip.cpu.next == Next::Wait && chip.chip.signals.runs());
+        self.stopped += u64::from(chip.cpu.next == Next::Stopped || !chip.chip.signals.runs());
+        self.irqs += u64::from(chip.irq());
+        // Only the processor can be ahead, and not by a whole longest step.
+        assert!(chip.processor_time() < chip.time() + LONGEST_STEP);
+    }
+}
+
+#[test]
+fn how_the_time_is_cut_into_calls_changes_nothing() {
+    let mut seen = Seen::default();
+    for seed in 0..1500 {
+        let mut random = Random::new(seed);
+        let machine = machine(&mut random);
+        let accesses = accesses(&mut random, 60);
+        let mut whole = machine.clone();
+        // Clock by clock, and two with random pieces.
+        let mut others = [1, 9, 700].map(|longest| (longest, machine.clone()));
+        for &(clock, access) in &accesses {
+            let value = whole.access(access, clock);
+            // All are at this time, also those that did not have to catch up.
+            let mut same = whole.clone();
+            same.run(clock);
+            seen.look(&same.chip);
+            for (longest, other) in &mut others {
+                other.run_in_pieces(clock, &mut random, *longest);
+                assert_eq!(other.access(access, clock), value, "{seed} {clock} {access:?}");
+                assert_eq!(other.chip.irq(), same.chip.irq());
+                assert!(*other == same, "{seed} {clock} {access:?} {longest}");
+            }
+        }
+    }
+    println!("{seen:?}");
+    let Seen { ahead, held_memory_or_register: held, dma, first_tile, tiles, waits, .. } = seen;
+    for count in [ahead, held, dma, first_tile, tiles, waits, seen.stopped, seen.irqs] {
+        assert!(count >= 100, "a state was not tested enough: {seen:?}");
+    }
+}
+
+#[test]
+fn passing_a_wait_gives_the_same_as_each_of_its_cycles() {
+    let mut passed = 0;
+    for seed in 0..1500 {
+        let mut random = Random::new(seed + 10_000);
+        let mut quick = machine(&mut random);
+        let mut exact = quick.clone();
+        for (clock, access) in accesses(&mut random, 60) {
+            if quick.chip.cpu.next == Next::Wait && quick.chip.chip.clock < clock {
+                passed += 1;
+            }
+            if clock > exact.chip.time() {
+                exact.chip.run::<false>(clock, &exact.rom, &mut exact.ram);
+            }
+            quick.run(clock);
+            assert!(quick == exact, "{seed} {clock}");
+            assert_eq!(quick.access(access, clock), exact.access(access, clock));
+            assert!(quick == exact, "{seed} {clock} {access:?}");
+        }
+    }
+    println!("waits: {passed}");
+    assert!(passed >= 100, "{passed}");
+}
+
+#[test]
+fn the_next_event_is_never_too_late() {
+    let (mut rises, mut later, mut none) = (0, 0, 0);
+    for seed in 0..1500 {
+        let mut random = Random::new(seed + 20_000);
+        let mut machine = machine(&mut random);
+        for (clock, access) in accesses(&mut random, 40) {
+            machine.run(clock);
+            machine.access(access, clock);
+            if random.below(4) != 0 || machine.chip.irq() {
+                continue;
+            }
+            // One only looks when it has to, as a core does. The other goes clock by clock.
+            let (mut jumping, mut exact) = (machine.clone(), machine.clone());
+            let end = machine.chip.time() + random.pick(&[100, 2000]);
+            while jumping.chip.time() < end && !jumping.chip.irq() {
+                let next = jumping.chip.next_event();
+                assert!(next.is_none_or(|next| next > jumping.chip.time()), "{seed}");
+                none += u64::from(next.is_none());
+                let until = next.unwrap_or(end).min(end);
+                later += u64::from(until > jumping.chip.processor_time() + LONGEST_STEP);
+                jumping.run(until);
+                // Up to there, nothing is seen. At that time it can be.
+                while exact.chip.time() < until {
+                    assert!(!exact.chip.irq(), "{seed}: it came before {until}");
+                    exact.run(exact.chip.time() + 1);
+                }
+                assert!(jumping == exact, "{seed} {until}");
+            }
+            rises += u64::from(jumping.chip.irq());
+        }
+    }
+    println!("rises: {rises}, long times: {later}, none: {none}");
+    assert!(rises >= 100 && later >= 100 && none >= 100, "{rises} {later} {none}");
+}
+
+#[test]
+fn copies_at_any_time_go_on_in_the_same_way() {
+    for seed in 0..500 {
+        let mut random = Random::new(seed + 30_000);
+        let mut machine = machine(&mut random);
+        let accesses = accesses(&mut random, 60);
+        let copied = random.below(60) as usize;
+        let mut copy = None;
+        for (index, &(clock, access)) in accesses.iter().enumerate() {
+            if index == copied {
+                // At a time between two accesses, if there is one.
+                machine.run(clock.saturating_sub(random.below(8)));
+                copy = Some(machine.clone());
+            }
+            machine.access(access, clock);
+        }
+        let mut copy = copy.expect("it was copied");
+        for &(clock, access) in &accesses[copied..] {
+            copy.access(access, clock);
+        }
+        assert!(copy == machine, "{seed}");
+    }
+}
+
+#[test]
+fn random_bytes_everywhere_never_panic_or_hang() {
+    for seed in 0..1000 {
+        let mut random = Random::new(seed + 40_000);
+        let rom_size = random.pick(&[0, 1, 2, 0x7FFF, 0x8000, 0x2_0001]);
+        let ram_size = random.pick(&[0, 1, 3, 0x1FFF, 0x4_0001]);
+        // STP would end most of them at once.
+        let mut byte = || match random.byte() {
+            0xDB => 0xEA,
+            byte => byte,
+        };
+        let rom = (0..rom_size).map(|_| byte()).collect();
+        let ram = (0..ram_size).map(|_| byte()).collect();
+        let mut machine = Machine { chip: Sa1::new(Region::Pal), rom, ram };
+        let mut clock = 0;
+        for _ in 0..200 {
+            let value = random.byte();
+            machine.access(Access::Write(0x2200 | random.below(0x100) as u32, value), clock);
+            machine.access(access(&mut random), clock);
+            machine.access(Access::Read(random.below(1 << 32) as u32), clock);
+            machine.access(Access::Write(random.below(1 << 32) as u32, value), clock);
+            clock += random.below(400);
+            machine.run(clock);
+            assert!(machine.chip.processor_time() < clock + LONGEST_STEP);
+            if random.below(50) == 0 {
+                machine.chip.reset(clock);
+            }
+            machine.access(Access::Write(0x2200, value & 0x9F), clock);
+        }
+    }
+}

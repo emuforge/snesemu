@@ -1,0 +1,13 @@
+[package]
+name = "snes-dsp"
+description = "The S-DSP, which makes the sound, in the 32 steps of each sample."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

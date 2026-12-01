@@ -1,0 +1,512 @@
+//! The instructions.
+//!
+//! (fullsnes, "GSU-n CPU MOV Opcodes", "CPU ALU Opcodes" and "CPU JMP and Prefix Opcodes".)
+//!
+//! While an instruction runs, the byte after it is fetched. So R15 is the address of that
+//! byte, and it is run even when the instruction jumps. This is the delay slot. If that is an
+//! instruction with operands, they come from where the jump goes.
+
+use crate::memory::{Log, Memory};
+use crate::{Gsu, Prefix};
+
+pub(crate) const STOP: u8 = 0x00;
+pub(crate) const NOP: u8 = 0x01;
+pub(crate) const CACHE: u8 = 0x02;
+
+const ALT1: u8 = 1;
+const ALT2: u8 = 2;
+const ALT3: u8 = 3;
+
+/// How many bytes follow an opcode. No prefix changes this.
+pub(crate) const fn operands(opcode: u8) -> u8 {
+    match opcode {
+        0x05..=0x0f | 0xa0..=0xaf => 1,
+        0xf0..=0xff => 2,
+        _ => 0,
+    }
+}
+
+impl Gsu {
+    /// Runs instructions that start before `end`, until one is STOP or the log has no room.
+    /// If the GSU waits for a bus, time passes until `end`.
+    pub(crate) fn run<L: Log>(&mut self, end: u64, memory: &mut Memory<'_, L>) {
+        let buses = self.ron() && self.ran();
+        while self.clock < end && !self.stopping && memory.log.has_room() {
+            if !buses && self.blocked() {
+                self.clock = end;
+                return;
+            }
+            self.step(memory);
+        }
+    }
+
+    /// Ends STOP when its time has come: GO is cleared, and the interrupt flag is set, also when
+    /// CFGR keeps it from the main processor.
+    ///
+    /// **Guesses:** the byte after STOP, which was fetched, is never run, also when SFR starts
+    /// the GSU again. R15 is the one after it, as fullsnes says. What the buffers still write
+    /// is written.
+    pub(crate) fn end_stop(&mut self, clock: u64) {
+        if self.stopping && self.clock <= clock {
+            self.halt();
+            self.irq = true;
+        }
+    }
+
+    /// Clears GO.
+    pub(crate) fn halt(&mut self) {
+        self.running = false;
+        self.stopping = false;
+        self.pipe = NOP;
+        self.prefix = Prefix::default();
+        self.filled = 0;
+    }
+
+    /// Runs one instruction. Each prefix is one.
+    #[inline]
+    fn step<L: Log>(&mut self, memory: &mut Memory<'_, L>) {
+        let opcode = self.pipe;
+        self.pipe = self.fetch(memory);
+
+        let cycle = memory.pace.cycle;
+        // All instructions but prefixes and branches end all prefixes.
+        let prefix = std::mem::take(&mut self.prefix);
+        let Prefix { source: from, target, alt, with } = prefix;
+        let source = self.register(from);
+        let n = opcode & 0xf;
+
+        match opcode {
+            STOP => self.stopping = true,
+            NOP => {}
+            CACHE => self.move_cache(memory),
+            // LSR
+            0x03 => {
+                self.carry = source & 1 != 0;
+                self.result(target, source >> 1, memory);
+            }
+            // ROL
+            0x04 => {
+                let value = source << 1 | u16::from(self.carry);
+                self.carry = source & 0x8000 != 0;
+                self.result(target, value, memory);
+            }
+            // BRA, BGE, BLT, BNE, BEQ, BPL, BMI, BCC, BCS, BVC, BVS
+            0x05..=0x0f => {
+                self.prefix = prefix;
+                let distance = self.operand(memory) as i8;
+                let taken = match opcode {
+                    0x05 => true,
+                    0x06 => self.sign == self.overflow,
+                    0x07 => self.sign != self.overflow,
+                    0x08 => !self.zero,
+                    0x09 => self.zero,
+                    0x0a => !self.sign,
+                    0x0b => self.sign,
+                    0x0c => !self.carry,
+                    0x0d => self.carry,
+                    0x0e => !self.overflow,
+                    _ => self.overflow,
+                };
+                if taken {
+                    self.jump(self.r[15].wrapping_add_signed(distance.into()));
+                }
+            }
+            // MOVE, after WITH
+            0x10..=0x1f if with => self.set(n, source, memory),
+            // TO
+            0x10..=0x1f => self.prefix = Prefix { target: n, ..prefix },
+            // WITH
+            0x20..=0x2f => self.prefix = Prefix { source: n, target: n, with: true, alt },
+            // STW, STB
+            0x30..=0x3b => {
+                let address = self.register(n);
+                if alt & ALT1 == 0 {
+                    self.store_word(address, source, memory);
+                } else {
+                    self.begin_store(address, 1, memory);
+                    memory.write_ram(self.ram_offset(address), source as u8);
+                }
+            }
+            // LOOP
+            0x3c => {
+                let count = self.register(12).wrapping_sub(1);
+                self.set(12, count, memory);
+                self.sign_and_zero(count);
+                if count != 0 {
+                    self.jump(self.register(13));
+                }
+            }
+            // ALT1, ALT2, ALT3. They are added to what is there.
+            0x3d..=0x3f => self.prefix = Prefix { alt: alt | (n - 0xc), ..prefix },
+            // LDW, LDB
+            0x40..=0x4b => {
+                let address = self.register(n);
+                let value = if alt & ALT1 == 0 {
+                    self.load_word(address, memory)
+                } else {
+                    self.ram_address = address;
+                    self.wait_for_ram();
+                    self.clock += memory.pace.access + cycle;
+                    memory.read_ram(self.ram_offset(address)).into()
+                };
+                self.set(target, value, memory);
+            }
+            // PLOT
+            0x4c if alt & ALT1 == 0 => self.plot(memory),
+            // RPIX. fullsnes does not know if it ever sets the sign. The whole result is
+            // below $100, so it does not here. (A guess.)
+            0x4c => {
+                let value = self.read_pixel(memory).into();
+                self.result(target, value, memory);
+            }
+            // SWAP
+            0x4d => self.result(target, source.swap_bytes(), memory),
+            // COLOR
+            0x4e if alt & ALT1 == 0 => self.set_colour(source as u8),
+            // CMODE
+            0x4e => self.por = source as u8 & 0x1f,
+            // NOT
+            0x4f => self.result(target, !source, memory),
+            // ADD, ADC
+            0x50..=0x5f => {
+                let carry = alt & ALT1 != 0 && self.carry;
+                let value = self.add(source, self.number(n, alt), carry);
+                self.set(target, value, memory);
+            }
+            // SUB, SBC, SUB #n and CMP, which is SUB without its result. Only SUB has a #n.
+            0x60..=0x6f => {
+                let right = if alt == ALT2 { n.into() } else { self.register(n) };
+                let no_borrow = alt != ALT1 || self.carry;
+                let value = self.add(source, !right, no_borrow);
+                if alt != ALT3 {
+                    self.set(target, value, memory);
+                }
+            }
+            // MERGE. Zero means that some of the bits are set.
+            0x70 => {
+                let value = self.register(7) & 0xff00 | self.register(8) >> 8;
+                self.sign = value & 0x8080 != 0;
+                self.overflow = value & 0xc0c0 != 0;
+                self.carry = value & 0xe0e0 != 0;
+                self.zero = value & 0xf0f0 != 0;
+                self.set(target, value, memory);
+            }
+            // AND, BIC
+            0x71..=0x7f => {
+                let right = self.number(n, alt);
+                let right = if alt & ALT1 == 0 { right } else { !right };
+                self.result(target, source & right, memory);
+            }
+            // MULT, UMULT
+            0x80..=0x8f => {
+                let right = self.number(n, alt) as u8;
+                let left = source as u8;
+                let value = if alt & ALT1 == 0 {
+                    (i16::from(left as i8) * i16::from(right as i8)) as u16
+                } else {
+                    u16::from(left) * u16::from(right)
+                };
+                self.clock += if self.multiplies_fast() { 0 } else { cycle };
+                self.result(target, value, memory);
+            }
+            // SBK. **Guesses:** all loads and stores remember their address, and RAMBR is
+            // as it is now. fullsnes says "probably" for the first, and that the second is unknown.
+            0x90 => self.store_word(self.ram_address, source, memory),
+            // LINK
+            0x91..=0x94 => self.set(11, self.r[15].wrapping_add(n.into()), memory),
+            // SEX
+            0x95 => self.result(target, source as i8 as u16, memory),
+            // ASR, DIV2
+            0x96 => {
+                self.carry = source & 1 != 0;
+                let half = (source as i16 >> 1) as u16;
+                let value = if alt & ALT1 != 0 && source == 0xffff { 0 } else { half };
+                self.result(target, value, memory);
+            }
+            // ROR
+            0x97 => {
+                let value = source >> 1 | u16::from(self.carry) << 15;
+                self.carry = source & 1 != 0;
+                self.result(target, value, memory);
+            }
+            // JMP
+            0x98..=0x9d if alt & ALT1 == 0 => self.jump(self.register(n)),
+            // LJMP
+            0x98..=0x9d => {
+                self.pbr = self.register(n) as u8;
+                self.empty_cache(source);
+                self.jump(source);
+            }
+            // LOB, whose sign is bit 7
+            0x9e => {
+                let value = source & 0xff;
+                self.set(target, value, memory);
+                self.sign = value & 0x80 != 0;
+                self.zero = value == 0;
+            }
+            // FMULT, LMULT
+            0x9f => {
+                let product = i32::from(source as i16) * i32::from(self.register(6) as i16);
+                let high = (product >> 16) as u16;
+                self.clock += cycle * if self.multiplies_fast() { 3 } else { 7 };
+                // **Guesses:** the carry is the highest bit that the result leaves out, as if the
+                // product were shifted by 16. LMULT has the same flags. fullsnes only says
+                // which flags change.
+                self.carry = product & 0x8000 != 0;
+                self.sign_and_zero(high);
+                if alt & ALT1 != 0 {
+                    // With Dreg = R4, the high word stays.
+                    self.set(4, product as u16, memory);
+                    self.set(target, high, memory);
+                } else if target != 4 {
+                    // FMULT "reportedly" leaves R4 as it is.
+                    self.set(target, high, memory);
+                }
+            }
+            // IBT, LMS, SMS
+            0xa0..=0xaf => {
+                let operand = self.operand(memory);
+                self.move_memory(n, alt, u16::from(operand) * 2, operand as i8 as u16, memory);
+            }
+            // MOVES, after WITH
+            0xb0..=0xbf if with => {
+                let value = self.register(n);
+                self.overflow = value & 0x80 != 0;
+                self.result(target, value, memory);
+            }
+            // FROM
+            0xb0..=0xbf => self.prefix = Prefix { source: n, ..prefix },
+            // HIB, whose sign is bit 7
+            0xc0 => {
+                let value = source >> 8;
+                self.set(target, value, memory);
+                self.sign = value & 0x80 != 0;
+                self.zero = value == 0;
+            }
+            // OR, XOR
+            0xc1..=0xcf => {
+                let right = self.number(n, alt);
+                let value = if alt & ALT1 == 0 { source | right } else { source ^ right };
+                self.result(target, value, memory);
+            }
+            // INC
+            0xd0..=0xde => self.result(n, self.register(n).wrapping_add(1), memory),
+            // GETC, RAMB, ROMB
+            0xdf => match alt {
+                // It waits for the RAM buffer, so that this still goes to the old bank.
+                ALT2 => {
+                    self.clock = self.clock.max(self.store_ready);
+                    self.rambr = source as u8 & 1;
+                }
+                // It waits for the ROM buffer, which keeps the byte of the old bank.
+                ALT3 => {
+                    self.wait_for_rom();
+                    self.rombr = source as u8;
+                }
+                _ => {
+                    let value = self.rom_buffer(memory);
+                    self.set_colour(value);
+                }
+            },
+            // DEC
+            0xe0..=0xee => self.result(n, self.register(n).wrapping_sub(1), memory),
+            // GETB, GETBH, GETBL, GETBS. **The other byte is Sreg's.** fullsnes says that it is
+            // Dreg's, but games show that it is not. With Dreg's, Dirt Racer, Dirt Trax FX, Doom
+            // and Yoshi's Island stop early or show a blank screen. With Sreg's, all four go on, and
+            // the pictures of Star Fox, Vortex and Winter Gold stay as many. It was the only
+            // difference between these runs.
+            0xef => {
+                let value = self.rom_buffer(memory);
+                let value = match alt {
+                    ALT1 => u16::from(value) << 8 | source & 0xff,
+                    ALT2 => source & 0xff00 | u16::from(value),
+                    ALT3 => value as i8 as u16,
+                    _ => value.into(),
+                };
+                self.set(target, value, memory);
+            }
+            // IWT, LM, SM
+            0xf0..=0xff => {
+                let low = self.operand(memory);
+                let value = u16::from_le_bytes([low, self.operand(memory)]);
+                self.move_memory(n, alt, value, value, memory);
+            }
+        }
+
+        self.r[15] = self.r[15].wrapping_add(1);
+    }
+
+    /// The next byte of an instruction. The one after it is fetched.
+    #[inline]
+    fn operand<L: Log>(&mut self, memory: &mut Memory<'_, L>) -> u8 {
+        let value = self.pipe;
+        self.r[15] = self.r[15].wrapping_add(1);
+        self.pipe = self.fetch(memory);
+        value
+    }
+
+    #[inline]
+    fn register(&self, n: u8) -> u16 {
+        self.r[n as usize & 0xf]
+    }
+
+    /// The right side of an operation that has a form with a number: ALT2 and ALT3.
+    #[inline]
+    fn number(&self, n: u8, alt: u8) -> u16 {
+        if alt & ALT2 != 0 { n.into() } else { self.register(n) }
+    }
+
+    /// Goes on somewhere else after the next byte. [`Gsu::step`] adds 1 to R15 at its end.
+    #[inline]
+    fn jump(&mut self, address: u16) {
+        self.r[15] = address.wrapping_sub(1);
+    }
+
+    /// Writes to a register. R15 jumps, and R14 makes the ROM buffer read.
+    #[inline]
+    fn set<L: Log>(&mut self, n: u8, value: u16, memory: &Memory<'_, L>) {
+        self.r[n as usize & 0xf] = value;
+        if n == 15 {
+            self.jump(value);
+        } else if n == 14 {
+            self.read_rom_buffer(memory.pace.rom_buffer());
+        }
+    }
+
+    /// As [`Gsu::set`], and the sign and zero flags are the value's.
+    #[inline]
+    fn result<L: Log>(&mut self, n: u8, value: u16, memory: &Memory<'_, L>) {
+        self.set(n, value, memory);
+        self.sign_and_zero(value);
+    }
+
+    #[inline]
+    fn sign_and_zero(&mut self, value: u16) {
+        self.sign = value & 0x8000 != 0;
+        self.zero = value == 0;
+    }
+
+    /// Adds, with all flags. A subtraction adds the inverse, and a carry means no borrow.
+    #[inline]
+    fn add(&mut self, left: u16, right: u16, carry: bool) -> u16 {
+        let sum = u32::from(left) + u32::from(right) + u32::from(carry);
+        let value = sum as u16;
+        self.carry = sum > 0xffff;
+        self.overflow = !(left ^ right) & (left ^ value) & 0x8000 != 0;
+        self.sign_and_zero(value);
+        value
+    }
+
+    /// Whether MULT, FMULT and so on use the fast multiplier. MC1 has none.
+    ///
+    /// **A guess:** at 21.4 MHz, where it must not be used, it still works.
+    fn multiplies_fast(&self) -> bool {
+        self.cfgr & 0x20 != 0 && !matches!(self.model, crate::Model::Mario)
+    }
+
+    /// The last part of the instructions with operands: a value goes into a register (IBT and
+    /// IWT), or a register comes from RAM (LMS and LM), or goes there (SMS and SM).
+    #[inline]
+    fn move_memory<L: Log>(
+        &mut self,
+        n: u8,
+        alt: u8,
+        address: u16,
+        value: u16,
+        memory: &mut Memory<'_, L>,
+    ) {
+        if alt & ALT1 != 0 {
+            let value = self.load_word(address, memory);
+            // LM and LMS take one cycle more than LDW does.
+            self.clock += memory.pace.cycle;
+            self.set(n, value, memory);
+        } else if alt & ALT2 != 0 {
+            self.store_word(address, self.register(n), memory);
+        } else {
+            self.set(n, value, memory);
+        }
+    }
+
+    /// Where an address is in the RAM, with RAMBR.
+    #[inline]
+    fn ram_offset(&self, address: u16) -> usize {
+        (self.rambr as usize) << 16 | address as usize
+    }
+
+    /// Reads a word. Its high byte is at the address with bit 0 changed, so that the bytes
+    /// of a word at an odd address are swapped.
+    #[inline]
+    fn load_word<L: Log>(&mut self, address: u16, memory: &Memory<'_, L>) -> u16 {
+        self.ram_address = address;
+        self.wait_for_ram();
+        self.clock += 2 * memory.pace.access;
+        let low = memory.read_ram(self.ram_offset(address));
+        u16::from_le_bytes([low, memory.read_ram(self.ram_offset(address ^ 1))])
+    }
+
+    /// Writes a word. Its high byte goes where [`Gsu::load_word`] reads it.
+    #[inline]
+    fn store_word<L: Log>(&mut self, address: u16, value: u16, memory: &mut Memory<'_, L>) {
+        self.begin_store(address, 2, memory);
+        let [low, high] = value.to_le_bytes();
+        memory.write_ram(self.ram_offset(address), low);
+        memory.write_ram(self.ram_offset(address ^ 1), high);
+    }
+
+    /// Waits until the RAM buffer is empty, and lets it write some bytes after the second pixel
+    /// cache.
+    ///
+    /// **The RAM has them now,** and only their time is kept, as for [pixels](crate::pixels).
+    #[inline]
+    fn begin_store<L: Log>(&mut self, address: u16, bytes: u64, memory: &Memory<'_, L>) {
+        self.ram_address = address;
+        self.clock = self.clock.max(self.store_ready);
+        self.store_ready = self.clock.max(self.pixels_ready) + bytes * memory.pace.access;
+    }
+
+    /// Waits until all has been written to the RAM.
+    #[inline]
+    pub(crate) fn wait_for_ram(&mut self) {
+        self.clock = self.clock.max(self.store_ready).max(self.pixels_ready);
+    }
+
+    /// Waits until the ROM buffer has its byte.
+    #[inline]
+    pub(crate) fn wait_for_rom(&mut self) {
+        self.clock = self.clock.max(self.rom_ready);
+    }
+
+    /// The byte in the ROM buffer, after waiting for it.
+    #[inline]
+    fn rom_buffer<L: Log>(&mut self, memory: &Memory<'_, L>) -> u8 {
+        self.wait_for_rom();
+        // ROMBR is for the ROM only. **A guess:** other banks are 0.
+        if self.rom_address < 0x60_0000 { memory.read(self.rom_address) } else { 0 }
+    }
+
+    /// The ROM buffer reads from ROMBR and R14 ("GSU-n Other Caches").
+    ///
+    /// **A guess:** without the ROM, it waits, and the GSU goes on until it needs the byte.
+    /// If it is already reading, it starts again.
+    #[inline]
+    fn read_rom_buffer(&mut self, time: u64) {
+        self.rom_address = u32::from(self.rombr) << 16 | u32::from(self.r[14]);
+        self.rom_waiting = !self.ron();
+        self.rom_ready = self.clock + if self.rom_waiting { 0 } else { time };
+    }
+
+    /// Whether the next instruction uses the RAM for data.
+    pub(crate) fn uses_ram(&self) -> bool {
+        match self.pipe {
+            0x30..=0x3b | 0x40..=0x4b | 0x90 => true,
+            0xa0..=0xaf | 0xf0..=0xff => self.prefix.alt != 0,
+            0x4c => self.prefix.alt & ALT1 != 0 || self.plot_uses_ram(),
+            _ => false,
+        }
+    }
+
+    /// Whether the next instruction waits for the ROM buffer: GETB, GETC and ROMB.
+    pub(crate) fn uses_rom_buffer(&self) -> bool {
+        self.pipe == 0xef || self.pipe == 0xdf && self.prefix.alt != ALT2
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "snes-sa1"
+description = "The SA-1: a second, faster 65C816 in cartridges, with its own hardware."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+snes-65816 = { path = "../snes-65816" }

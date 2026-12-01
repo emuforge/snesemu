@@ -1,0 +1,761 @@
+//! Both chips as one: the registers, the lines, and catching up.
+
+use crate::beam::{Beam, Region, WIDTH, pixels_begun};
+use crate::draw::{self, Kept, Previous};
+use crate::exact;
+use crate::memory::{Cgram, Oam, VRAM_WORDS, Vram};
+use crate::mode7;
+use crate::objects::{Lines, ObjectLine, Search};
+use crate::picture::{Buffer, Picture};
+use crate::registers::{Latches, Registers};
+use crate::scene::Scene;
+
+/// The version that STAT77 has. SNESdev Wiki, "Version differences" knows no other.
+const PPU1_VERSION: u8 = 1;
+/// The version that STAT78 has. 1 to 3 exist (the same page).
+const PPU2_VERSION: u8 = 3;
+
+/// The clock at which the OAM address is loaded again in the first line of V-blank: H=10
+/// (fullsnes, "SNES Timing H/V Events").
+const OAM_RELOAD_CLOCK: u16 = 10 * 4;
+
+/// The clock at which the field changes in line 0: H=1 (the same table).
+const FIELD_CLOCK: u16 = 4;
+
+/// The first line that can be in V-blank, and the line from which all are.
+const VBLANK_LINES: [u16; 2] = [225, 240];
+
+/// A clock after all that happens in a line.
+const END_OF_LINE: u16 = u16::MAX;
+
+/// The H and V counters as they were latched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Counters {
+    h: u16,
+    v: u16,
+    /// STAT78 bit 6.
+    latched: bool,
+    /// The next byte of OPHCT is the second.
+    second_h: bool,
+    second_v: bool,
+    /// The level of the latch pin, which is bit 7 of WRIO and port 2's I/O line.
+    pin: bool,
+}
+
+/// Where a line is in its mosaic blocks.
+///
+/// The first block starts at the top of the picture. A new size counts from the next
+/// block on (fullsnes, "SNES PPU BG Control"). Super Famicom Development Wiki,
+/// "Registers" says instead that a write to MOSAIC starts new blocks. The size is looked
+/// at when a line starts here (a guess).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct MosaicRows {
+    /// How many lines down in its block the line is.
+    row: u16,
+    /// The height of the block.
+    height: u16,
+}
+
+/// All that a program can find out, or that decides about it later: the chips without the
+/// picture. It is the same with and without a picture.
+///
+/// It only has what happened up to where the PPU has caught up, so
+/// [`catch_up`](Ppu::catch_up) comes before comparing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hardware {
+    region: Region,
+    /// The line that the PPU has caught up to. In V-blank, it can be any of its lines.
+    line: u16,
+    field: u16,
+    /// What STAT78 still has at the very start of the frame. In the first one, it is the
+    /// same field.
+    field_before: u16,
+    vblank: bool,
+    mosaic: MosaicRows,
+    regs: Registers,
+    latches: Latches,
+    vram: Vram,
+    cgram: Cgram,
+    oam: Oam,
+    /// The line at which the OAM address is to be loaded again, if it was not yet.
+    oam_reload: Option<u16>,
+    search: Search,
+    counters: Counters,
+    /// The last value that each chip put on the bus: PPU1's and PPU2's open bus.
+    open_bus: [u8; 2],
+}
+
+/// The picture, and how much of the line is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Canvas {
+    /// How many pixels of the line are drawn.
+    drawn: usize,
+    previous: Previous,
+    objects: ObjectLine,
+    buffer: Buffer,
+}
+
+impl Hardware {
+    /// Copies all fields. A derived `clone_from` would make a new VRAM first.
+    fn load(&mut self, other: &Hardware) {
+        let Hardware {
+            region,
+            line,
+            field,
+            field_before,
+            vblank,
+            mosaic,
+            regs,
+            latches,
+            vram,
+            cgram,
+            oam,
+            oam_reload,
+            search,
+            counters,
+            open_bus,
+        } = self;
+        *region = other.region;
+        *line = other.line;
+        *field = other.field;
+        *field_before = other.field_before;
+        *vblank = other.vblank;
+        *mosaic = other.mosaic.clone();
+        *regs = other.regs;
+        *latches = other.latches;
+        vram.load(&other.vram);
+        *cgram = other.cgram.clone();
+        *oam = other.oam.clone();
+        *oam_reload = other.oam_reload;
+        *search = other.search;
+        *counters = other.counters.clone();
+        *open_bus = other.open_bus;
+    }
+}
+
+impl Canvas {
+    /// Copies all fields, for the same reason.
+    fn load(&mut self, other: &Canvas) {
+        let Canvas { drawn, previous, objects, buffer } = self;
+        *drawn = other.drawn;
+        *previous = other.previous;
+        *objects = other.objects.clone();
+        buffer.load(&other.buffer);
+    }
+}
+
+/// PPU1 and PPU2, the Super Nintendo's picture chips.
+///
+/// The crate's documentation says how it is used. All of its state is plain data, and a
+/// copy that is made at any moment goes on like the original. Comparing two compares the
+/// hardware and the picture. What was found ahead and the switches are left out.
+#[derive(Clone, Debug)]
+pub struct Ppu {
+    hardware: Hardware,
+    canvas: Canvas,
+    // Found ahead. All of it remembers what it was made from.
+    lines: Lines,
+    kept: Kept,
+    // Switches.
+    exact: bool,
+    /// Whether this frame has a picture.
+    draws: bool,
+    /// Whether the next one has.
+    draws_next: bool,
+}
+
+impl PartialEq for Ppu {
+    fn eq(&self, other: &Self) -> bool {
+        self.hardware == other.hardware && self.canvas == other.canvas
+    }
+}
+
+impl Eq for Ppu {}
+
+impl Ppu {
+    /// A console that was just turned on, at line 0 and clock 0 of field 0.
+    ///
+    /// fullsnes, "SNES I/O Map" has some registers' values, and forced blank is on. The
+    /// rest, and the three memories, have zeros (a guess).
+    pub fn new(region: Region) -> Self {
+        let mut ppu = Ppu {
+            hardware: Hardware {
+                region,
+                line: 0,
+                field: 0,
+                field_before: 0,
+                vblank: false,
+                mosaic: MosaicRows::default(),
+                regs: Registers::power_on(),
+                latches: Latches::default(),
+                vram: Vram::new(),
+                cgram: Cgram::new(),
+                oam: Oam::new(),
+                oam_reload: None,
+                search: Search::new(),
+                counters: Counters {
+                    h: 0x1FF,
+                    v: 0x1FF,
+                    latched: false,
+                    second_h: false,
+                    second_v: false,
+                    pin: true,
+                },
+                open_bus: [0; 2],
+            },
+            canvas: Canvas {
+                drawn: 0,
+                previous: Previous::default(),
+                objects: ObjectLine::new(),
+                buffer: Buffer::new(),
+            },
+            lines: Lines::new(),
+            kept: Kept::new(),
+            exact: false,
+            draws: true,
+            draws_next: true,
+        };
+        ppu.begin_line();
+        ppu
+    }
+
+    /// The reset button: line 0 and field 0 (fullsnes, "SNES Timing H/V Events"), with
+    /// forced blank on and SETINI 0 (fullsnes, "SNES I/O Map"). Everything else stays.
+    pub fn reset(&mut self) {
+        let hardware = &mut self.hardware;
+        hardware.regs.inidisp |= 0x80;
+        hardware.regs.setini = 0;
+        hardware.line = 0;
+        hardware.field = 0;
+        hardware.field_before = 0;
+        hardware.vblank = false;
+        hardware.oam_reload = None;
+        self.draws = self.draws_next;
+        self.begin_line();
+    }
+
+    /// Whether frames have a picture, from the next one on. Without one, nothing is drawn,
+    /// and [`picture`](Self::picture) stays as it is. Everything that a program can see is
+    /// the same: see [`hardware`](Self::hardware).
+    pub fn set_picture(&mut self, on: bool) {
+        self.draws_next = on;
+    }
+
+    /// For tests: draws dot by dot, looks for objects one by one, and catches up at each
+    /// access. The result is the same, and it takes much longer.
+    pub fn set_exact(&mut self, on: bool) {
+        self.exact = on;
+    }
+
+    /// Takes the state of another PPU, without using new memory: the hardware, the
+    /// picture, and whether this frame has one. The switches stay. So does what this one
+    /// found ahead, as it is only used where it fits the new state.
+    pub fn load(&mut self, other: &Ppu) {
+        self.hardware.load(&other.hardware);
+        self.canvas.load(&other.canvas);
+        self.draws = other.draws;
+    }
+
+    // Frames.
+
+    /// Starts a frame, with the other field, at line 0 and clock 0. The PPU catches up with
+    /// the rest of the last one. The console starts in a frame, so the first call after
+    /// [`new`](Self::new) or [`reset`](Self::reset) is for the second frame.
+    pub fn start_frame(&mut self) {
+        self.advance(VBLANK_LINES[1]);
+        self.reload_oam_address(Beam::new(VBLANK_LINES[1], END_OF_LINE));
+        let hardware = &mut self.hardware;
+        hardware.line = 0;
+        hardware.vblank = false;
+        hardware.field_before = hardware.field;
+        hardware.field ^= 1;
+        // fullsnes, "SNES PPU Timers and Status".
+        if !hardware.regs.forced_blank() {
+            hardware.search.range_over = false;
+            hardware.search.time_over = false;
+        }
+        self.draws = self.draws_next;
+        self.begin_line();
+    }
+
+    /// The line at which V-blank begins: 225, or 240 with overscan. No catching up is
+    /// needed for this. It is as SETINI is now, and only its value at the start of a line
+    /// counts: **V-blank begins with the first line that is not before this one,** and
+    /// ends with the frame. It does not end if SETINI changes.
+    pub fn vblank_line(&self) -> u16 {
+        VBLANK_LINES[usize::from(self.is_overscan())]
+    }
+
+    /// The number of lines in this frame: 262, or 312 with PAL, and one more in field 0 of
+    /// an interlaced picture (SNESdev Wiki, "Timing"). This is as SETINI is now (a guess).
+    pub fn frame_lines(&self) -> u16 {
+        let extra = self.interlace() && self.hardware.field == 0;
+        self.hardware.region.lines() + u16::from(extra)
+    }
+
+    /// The number of clocks in a line: 1364, but 1360 in line 240 of field 1 with NTSC and
+    /// no interlace, and 1368 in line 311 of field 1 with PAL and interlace (SNESdev Wiki,
+    /// "Timing"). This is as SETINI is now (a guess).
+    pub fn line_clocks(&self, line: u16) -> u16 {
+        match (self.hardware.region, self.interlace(), self.hardware.field, line) {
+            (Region::Ntsc, false, 1, 240) => 1360,
+            (Region::Pal, true, 1, 311) => 1368,
+            _ => 1364,
+        }
+    }
+
+    /// Whether the picture has 239 lines, as SETINI is now.
+    pub fn is_overscan(&self) -> bool {
+        self.hardware.regs.overscan()
+    }
+
+    /// Whether the picture is interlaced, as SETINI is now.
+    pub fn interlace(&self) -> bool {
+        self.hardware.regs.interlace()
+    }
+
+    /// The field, 0 or 1. It changes with each frame.
+    pub fn field(&self) -> u16 {
+        self.hardware.field
+    }
+
+    /// Whether the screen is off (INIDISP bit 7).
+    pub fn forced_blank(&self) -> bool {
+        self.hardware.regs.forced_blank()
+    }
+
+    /// The last finished picture. It is finished when the PPU catches up to the first line
+    /// of V-blank or later. It has to be used before line 1 of the next frame, as its rows
+    /// are then drawn again.
+    pub fn picture(&self) -> Picture<'_> {
+        self.canvas.buffer.picture()
+    }
+
+    /// The state without the picture. See [`Hardware`].
+    pub fn hardware(&self) -> &Hardware {
+        &self.hardware
+    }
+
+    // Catching up.
+
+    /// Does everything that comes before `at`, in this frame. That can be many lines.
+    ///
+    /// Reads and writes catch up by themselves, so this is only for using the
+    /// [`picture`](Self::picture), and for comparing states.
+    pub fn catch_up(&mut self, at: Beam) {
+        self.advance(at.line);
+        self.reload_oam_address(at);
+        self.look_for_objects(at.clock);
+        self.draw(at.clock);
+    }
+
+    /// Finishes the lines before `line`.
+    fn advance(&mut self, line: u16) {
+        // A moment before that happens only if the core has the frame wrong.
+        debug_assert!(
+            line >= self.hardware.line || self.hardware.vblank,
+            "line {line} is before line {}",
+            self.hardware.line
+        );
+        while self.hardware.line < line && !self.hardware.vblank {
+            self.look_for_objects(END_OF_LINE);
+            self.draw(END_OF_LINE);
+            self.hardware.line += 1;
+            let line = self.hardware.line;
+            if line >= self.vblank_line() {
+                self.hardware.vblank = true;
+                self.hardware.oam_reload = Some(line);
+                if self.draws {
+                    self.canvas.buffer.finish(line - 1, self.hardware.field);
+                }
+            }
+            self.begin_line();
+        }
+        // Nothing else happens in V-blank.
+        self.hardware.line = self.hardware.line.max(line);
+    }
+
+    /// Whether this line is in the picture.
+    fn shown(&self) -> bool {
+        self.hardware.line > 0 && !self.hardware.vblank
+    }
+
+    fn begin_line(&mut self) {
+        let shown = self.shown();
+        self.canvas.drawn = 0;
+        self.canvas.previous = Previous::default();
+        let vblank_line = self.vblank_line();
+        let hardware = &mut self.hardware;
+        let line = hardware.line;
+
+        let mosaic = &mut hardware.mosaic;
+        mosaic.row += 1;
+        if !shown || line == 1 || mosaic.row >= mosaic.height {
+            mosaic.row = 0;
+            mosaic.height = u16::from(hardware.regs.mosaic >> 4) + 1;
+        }
+
+        if self.draws {
+            if line == 1 {
+                self.canvas.buffer.begin(hardware.regs.interlace());
+            }
+            if shown {
+                let Hardware { search, oam, regs, vram, field, .. } = hardware;
+                self.canvas.objects.draw(search, line, *field, oam, regs, &vram.words);
+            } else {
+                self.canvas.objects.clear();
+            }
+        } else if shown && !hardware.search.time_over {
+            // Only the flag matters.
+            let Hardware { search, oam, regs, .. } = hardware;
+            if self.exact || search.can_be_too_many_tiles(regs) {
+                search.fetch_tiles(oam, regs, |_, _, _| {});
+            }
+        }
+
+        // The last line of the picture does not look for objects, as they would be for a
+        // line that is not shown (a guess).
+        let looks = !hardware.vblank && line + 1 < vblank_line;
+        hardware.search.begin(looks.then(|| hardware.oam.first_object(line)));
+    }
+
+    /// Loads the OAM address again if its time has come, unless the screen is off.
+    fn reload_oam_address(&mut self, at: Beam) {
+        let hardware = &mut self.hardware;
+        let due = |line: u16| at.line > line || at.clock >= OAM_RELOAD_CLOCK;
+        if hardware.oam_reload.is_some_and(due) {
+            hardware.oam_reload = None;
+            if !hardware.regs.forced_blank() {
+                hardware.oam.reload();
+            }
+        }
+    }
+
+    fn look_for_objects(&mut self, clock: u16) {
+        let Hardware { search, line, oam, regs, .. } = &mut self.hardware;
+        let lines = (!self.exact).then_some(&mut self.lines);
+        search.run(clock, *line, oam, regs, lines);
+    }
+
+    /// Draws the pixels of the line that begin before `clock`.
+    fn draw(&mut self, clock: u16) {
+        let end = pixels_begun(clock);
+        if !self.draws || !self.shown() || end <= self.canvas.drawn {
+            return;
+        }
+        let Hardware { regs, vram, cgram, line, field, mosaic, .. } = &self.hardware;
+        let Canvas { drawn, previous, objects, buffer } = &mut self.canvas;
+        let scene = Scene {
+            regs,
+            vram: &vram.words,
+            colours: &cgram.colours,
+            objects,
+            line: *line,
+            field: *field,
+            mosaic_row: mosaic.row,
+        };
+        let row = *line - 1;
+        if self.exact {
+            for x in *drawn..end {
+                let (colours, hires) = exact::draw(&scene, x, previous);
+                let count = 1 + usize::from(hires);
+                buffer.put(row, *field, x..x + 1, &colours[..count], hires);
+            }
+        } else {
+            let colours = draw::draw(&scene, *drawn..end, previous, &mut self.kept);
+            buffer.put(row, *field, *drawn..end, &colours.pixels, colours.hires);
+        }
+        *drawn = end;
+        if end == WIDTH {
+            // Nothing is left that needs it.
+            *previous = Previous::default();
+        }
+    }
+
+    // What a change has to wait for. Each of these does nothing when everything before
+    // `at` is the same with the change, and can then be done after it.
+
+    /// Catches up before a change of the picture only: colours, layers and VRAM.
+    ///
+    /// The rest of the frame is black with the screen off, and it is not in the picture
+    /// in V-blank.
+    fn before_pixels_change(&mut self, at: Beam) {
+        if self.draws && !self.hardware.vblank && !self.forced_blank() {
+            self.advance(at.line);
+            self.draw(at.clock);
+        }
+    }
+
+    /// Catches up before a change of what decides which objects are found. With the screen
+    /// off, none are.
+    fn before_objects_change(&mut self, at: Beam) {
+        if !self.hardware.vblank && !self.forced_blank() {
+            self.advance(at.line);
+            self.look_for_objects(at.clock);
+        }
+    }
+
+    /// Catches up before an access that uses the OAM address. Each line starts its search
+    /// with it, and V-blank loads it again, also with the screen off.
+    fn before_oam_access(&mut self, at: Beam) {
+        self.advance(at.line);
+        self.reload_oam_address(at);
+    }
+
+    // Registers.
+
+    /// Writes a register: $2100 + `reg`, up to $2133. Others do nothing. `at` is when the
+    /// value takes effect. It is in this frame, and not before an earlier access. A pixel
+    /// that begins at that clock or later has the new value.
+    ///
+    /// All registers act on the pixel that comes out at that moment (a guess for
+    /// backgrounds: the PPU fetches their tiles two to three tiles earlier). Objects are
+    /// the exception: they are looked for and fetched before their line.
+    pub fn write(&mut self, reg: u8, value: u8, at: Beam) {
+        if self.exact {
+            self.catch_up(at);
+        }
+        match reg {
+            0x00 => self.write_inidisp(value, at),
+            0x02 | 0x03 => {
+                self.before_oam_access(at);
+                self.hardware.oam.write_address(reg == 0x03, value);
+            }
+            // Writing during the picture uses the same address as always (a guess. It is
+            // another one on a real console, and which one is not documented).
+            0x04 => {
+                self.before_oam_access(at);
+                self.before_objects_change(at);
+                self.hardware.oam.write(value);
+            }
+            0x15 => self.hardware.vram.mode = value,
+            0x16 | 0x17 => {
+                let locked = self.vram_locked(at);
+                self.hardware.vram.write_address(reg == 0x17, value, locked);
+            }
+            0x18 | 0x19 => {
+                let locked = self.vram_locked(at);
+                if !locked && self.hardware.vram.would_change(reg == 0x19, value) {
+                    self.before_pixels_change(at);
+                }
+                self.hardware.vram.write(reg == 0x19, value, locked);
+            }
+            0x21 => self.hardware.cgram.write_address(value),
+            // This uses the same address during the picture too (the same guess).
+            0x22 => {
+                if self.hardware.cgram.would_change(value) {
+                    self.before_pixels_change(at);
+                }
+                self.hardware.cgram.write(value);
+            }
+            0x01 | 0x05..=0x14 | 0x1A..=0x20 | 0x23..=0x33 => self.write_picture(reg, value, at),
+            _ => {}
+        }
+    }
+
+    fn write_picture(&mut self, reg: u8, value: u8, at: Beam) {
+        let mut regs = self.hardware.regs;
+        regs.write(reg, value, &mut self.hardware.latches);
+        if regs == self.hardware.regs {
+            return;
+        }
+        match reg {
+            0x01 => self.before_objects_change(at),
+            // Lines look at these when they start, also with the screen off.
+            0x06 | 0x33 => {
+                self.advance(at.line);
+                self.look_for_objects(at.clock);
+                self.draw(at.clock);
+            }
+            // Programs use the matrix to multiply in other modes.
+            0x1A..=0x20 if regs.mode() != 7 => {}
+            _ => self.before_pixels_change(at),
+        }
+        self.hardware.regs = regs;
+    }
+
+    /// The OAM address is loaded again when the screen is turned on, and by any write in
+    /// the first line of V-blank with the screen off.
+    ///
+    /// The documents differ. Super Famicom Development Wiki, "Sprites" and "Timing" have
+    /// the first rule, its "Registers" has the second, and fullsnes has the first, but for
+    /// that line only. Doing both is a guess.
+    fn write_inidisp(&mut self, value: u8, at: Beam) {
+        let changed = value ^ self.hardware.regs.inidisp;
+        let was_off = self.forced_blank();
+        let turned_on = was_off && value & 0x80 == 0;
+        if changed & 0x80 != 0 {
+            self.catch_up(at);
+        } else if changed & 0x0F != 0 {
+            self.before_pixels_change(at);
+        }
+        if turned_on || (was_off && at.line == self.vblank_line()) {
+            self.before_oam_access(at);
+            if turned_on || self.hardware.vblank {
+                self.hardware.oam.reload();
+            }
+        }
+        self.hardware.regs.inidisp = value;
+    }
+
+    /// Reads a register: $2100 + `reg`, up to $213F. `at` is when it is read, as for
+    /// [`write`](Self::write). `cpu_open_bus` is what the CPU reads where nothing answers:
+    /// the last value on its bus.
+    ///
+    /// Open bus: SNESdev Wiki, "Open bus", and fullsnes, "SNES Unpredictable Things".
+    pub fn read(&mut self, reg: u8, at: Beam, cpu_open_bus: u8) -> u8 {
+        if self.exact {
+            self.catch_up(at);
+        }
+        match reg {
+            0x34..=0x36 => {
+                let value = self.product(at).to_le_bytes()[usize::from(reg - 0x34)];
+                self.on_bus(0, value)
+            }
+            0x37 => {
+                if self.hardware.counters.pin {
+                    self.latch_counters(at);
+                }
+                cpu_open_bus
+            }
+            0x38 => {
+                self.before_oam_access(at);
+                let value = self.hardware.oam.read();
+                self.on_bus(0, value)
+            }
+            0x39 | 0x3A => {
+                let locked = self.vram_locked(at);
+                let value = self.hardware.vram.read(reg == 0x3A, locked);
+                self.on_bus(0, value)
+            }
+            0x3B => {
+                let value = self.hardware.cgram.read(self.hardware.open_bus[1]);
+                self.on_bus(1, value)
+            }
+            0x3C | 0x3D => self.read_counter(reg == 0x3D),
+            0x3E => self.read_stat77(at),
+            0x3F => self.read_stat78(at),
+            // Write-only registers of PPU1 that have its open bus.
+            0x00..=0x2F if matches!(reg & 0x0F, 4..=6 | 8..=10) => self.hardware.open_bus[0],
+            _ => cpu_open_bus,
+        }
+    }
+
+    /// Puts a value on the bus of PPU1 (0) or PPU2 (1), where it stays.
+    fn on_bus(&mut self, chip: usize, value: u8) -> u8 {
+        self.hardware.open_bus[chip] = value;
+        value
+    }
+
+    /// MPY: M7A times the last byte that was written to M7B, or what mode 7 has there
+    /// while it draws.
+    fn product(&mut self, at: Beam) -> u32 {
+        if self.hardware.regs.mode() == 7 && !self.forced_blank() {
+            self.advance(at.line);
+            if !self.hardware.vblank {
+                let short_line = self.short_line(at.line);
+                let Hardware { regs, mosaic, .. } = &self.hardware;
+                return mode7::multiplier(regs, at, short_line, mosaic.row);
+            }
+        }
+        let [a, b, ..] = self.hardware.regs.matrix;
+        (i32::from(a) * i32::from(b >> 8)).cast_unsigned() & 0xFF_FFFF
+    }
+
+    fn read_counter(&mut self, vertical: bool) -> u8 {
+        let open_bus = self.hardware.open_bus[1];
+        let counters = &mut self.hardware.counters;
+        let (counter, second) = if vertical {
+            (counters.v, &mut counters.second_v)
+        } else {
+            (counters.h, &mut counters.second_h)
+        };
+        let [low, high] = counter.to_le_bytes();
+        let value = if *second { high | (open_bus & 0xFE) } else { low };
+        *second = !*second;
+        self.on_bus(1, value)
+    }
+
+    /// The flags do not change back within a frame, so there is nothing to catch up with
+    /// once both are set.
+    fn read_stat77(&mut self, at: Beam) -> u8 {
+        let Search { range_over, time_over, .. } = self.hardware.search;
+        if !(range_over && time_over) {
+            self.advance(at.line);
+            self.look_for_objects(at.clock);
+        }
+        let Search { range_over, time_over, .. } = self.hardware.search;
+        let flags = (u8::from(time_over) << 7) | (u8::from(range_over) << 6);
+        self.on_bus(0, flags | (self.hardware.open_bus[0] & 0x10) | PPU1_VERSION)
+    }
+
+    /// This also clears the latch flag, and starts both counters with their first byte.
+    /// The flag is not cleared while the latch pin is low (Super Famicom Development Wiki,
+    /// "Registers").
+    fn read_stat78(&mut self, at: Beam) -> u8 {
+        let hardware = &mut self.hardware;
+        let changed = at.line > 0 || at.clock >= FIELD_CLOCK;
+        let field = if changed { hardware.field } else { hardware.field_before };
+        let value = ((field as u8) << 7)
+            | (u8::from(hardware.counters.latched) << 6)
+            | (hardware.open_bus[1] & 0x20)
+            | (u8::from(hardware.region == Region::Pal) << 4)
+            | PPU2_VERSION;
+        hardware.counters.second_h = false;
+        hardware.counters.second_v = false;
+        hardware.counters.latched &= !hardware.counters.pin;
+        self.on_bus(1, value)
+    }
+
+    /// Sets the level of the latch pin, which starts high. It is low while bit 7 of WRIO
+    /// ($4201) is 0, or a device in port 2 pulls its I/O line low. When it goes low, the
+    /// counters are latched as they are at `at`. While it is low, $2137 does not latch.
+    ///
+    /// For a write to $4201, the counters are one dot further than for a read of $2137 in
+    /// the same cycle (Super Famicom Development Wiki, "Timing"). The core adds this.
+    pub fn set_latch_pin(&mut self, high: bool, at: Beam) {
+        if self.hardware.counters.pin && !high {
+            self.latch_counters(at);
+        }
+        self.hardware.counters.pin = high;
+    }
+
+    /// Latches the counters, even if they were latched before and not read. This is how
+    /// fullsnes and Super Famicom Development Wiki describe it. SNESdev Wiki, "PPU
+    /// registers" says that they are kept until STAT78 is read, and that this has not been
+    /// confirmed.
+    fn latch_counters(&mut self, at: Beam) {
+        let h = at.dot(self.short_line(at.line));
+        let counters = &mut self.hardware.counters;
+        counters.h = h;
+        counters.v = at.line;
+        counters.latched = true;
+    }
+
+    fn short_line(&self, line: u16) -> bool {
+        self.line_clocks(line) < 1364
+    }
+
+    /// Whether the PPU is using VRAM. SETINI's overscan bit counts as it is now, even if
+    /// V-blank has begun (Super Famicom Development Wiki, "Registers", $2133).
+    fn vram_locked(&self, at: Beam) -> bool {
+        !self.forced_blank() && at.line < self.vblank_line()
+    }
+
+    // For debuggers and tests.
+
+    /// VRAM's 32K words.
+    pub fn vram(&self) -> &[u16; VRAM_WORDS] {
+        &self.hardware.vram.words
+    }
+
+    /// CGRAM's 256 colours.
+    pub fn cgram(&self) -> &[u16; 256] {
+        &self.hardware.cgram.colours
+    }
+
+    /// OAM's 544 bytes.
+    pub fn oam(&self) -> &[u8; 544] {
+        &self.hardware.oam.bytes
+    }
+}
