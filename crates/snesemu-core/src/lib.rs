@@ -15,6 +15,7 @@ mod console;
 mod dma;
 pub mod input;
 mod math;
+pub mod nec;
 pub mod sound;
 
 pub use console::{Console, Settings};

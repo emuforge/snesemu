@@ -7,11 +7,21 @@ use crate::cartridge::{Map, tests::rom};
 
 const LINE: u64 = 1364;
 
+/// A bus for a game, without chips from another crate.
+fn bus_of(file: &[u8], video: Video) -> Bus {
+    let cartridge = Cartridge::load(file).expect("a game");
+    let (map, size) = (cartridge.map(), cartridge.rom_size());
+    let chip = cartridge
+        .chip()
+        .map(|kind| Chip::new(kind, video, map, size, 0, |_, _| None).expect("a chip"));
+    Bus::new(cartridge, video, 0, chip)
+}
+
 /// A bus with a ROM that starts with this data, at $00:8000 and, for DMA, $01:8000.
 fn bus_with(data: &[u8], video: Video) -> Bus {
     let mut file = rom(0x1_0000, Map::LoRom, 0, 0);
     file[0x8000..0x8000 + data.len()].copy_from_slice(data);
-    Bus::new(Cartridge::load(&file).expect("a game"), video, 0, 0)
+    bus_of(&file, video)
 }
 
 fn bus() -> Bus {
@@ -546,7 +556,7 @@ fn the_counters_can_be_latched_after_a_reset_whatever_wrio_had() {
 fn bus_with_cx4() -> (Bus, Vec<u8>) {
     let mut file = rom(0x10_0000, Map::LoRom, 0xF3, 0);
     file[0x7FBF] = 0x10;
-    (Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0), file)
+    (bus_of(&file, Video::Ntsc), file)
 }
 
 #[test]
@@ -603,7 +613,7 @@ fn only_the_chip_gives_the_ram_that_it_can_still_have_to_write_to() {
     // A GSU-1 has no difference between banks $70 and $F0.
     for (kind, mask, banks) in [(0x15, 0x7F, 0x70..=0x71), (0x35, 0xFF, 0x40..=0x4F)] {
         let file = rom(0x10_0000, Map::LoRom, kind, 5);
-        let mut bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0);
+        let mut bus = bus_of(&file, Video::Ntsc);
         assert!(bus.places.iter().all(|place| !matches!(place, Place::Ram(_))));
         stop_time(&mut bus);
         set(&mut bus, 0x2226, 0x80);
@@ -626,7 +636,7 @@ fn with_chip(map: Map, kind: u8, size: usize, ram: u8) -> (Bus, Vec<u8>) {
         *byte = (at ^ at >> 8 ^ at >> 16).wrapping_mul(0x9D) as u8;
     }
     file[header + 15] = 0;
-    (Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0), file)
+    (bus_of(&file, Video::Ntsc), file)
 }
 
 #[test]
@@ -729,9 +739,9 @@ fn an_spc7110_has_its_registers_rom_and_ram() {
     let product = [0x4828, 0x4829, 0x482A, 0x482B].map(|at| bus.load(at));
     assert_eq!(u32::from_le_bytes(product), 0x1234 * 0x56);
     // Only a cartridge with the clock has that.
-    assert!(bus.chip.as_mut().is_some_and(|chip| chip.clock_battery(0).is_none()));
+    assert!(bus.chip.as_mut().is_some_and(|chip| chip.kept(0).is_none()));
     let (mut bus, _) = with_chip(Map::HiRom, 0xF9, 0x20_0000, 3);
-    assert!(bus.chip.as_mut().is_some_and(|chip| chip.clock_battery(0).is_some()));
+    assert!(bus.chip.as_mut().is_some_and(|chip| chip.kept(0).is_some()));
 }
 
 #[test]
@@ -780,7 +790,7 @@ fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
     ] {
         let mut file = rom(size, Map::LoRom, kind, 5);
         file[0x7FBF] = sub;
-        let bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0, 0);
+        let bus = bus_of(&file, Video::Ntsc);
         for (page, place) in bus.places.iter().enumerate() {
             let address = page << PAGE_BITS;
             assert!(!matches!(place, Place::Rom(_) | Place::Ram(_)), "{kind:02X}: {address:06X}");

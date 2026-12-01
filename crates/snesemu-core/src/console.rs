@@ -6,6 +6,8 @@ use snes_ppu::Picture;
 
 use crate::bus::Bus;
 use crate::cartridge::{Cartridge, ChipKind, Error, Video};
+use crate::chip::Chip;
+use crate::nec::{Nec, NecChips};
 
 /// What has to be the same for two runs to be the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,9 +40,21 @@ impl Console {
     /// # Errors
     /// The file is no game, or it needs a chip that is not there yet.
     pub fn load(file: &[u8], settings: &Settings) -> Result<Self, Error> {
+        Self::load_with(file, settings, |_, _| None)
+    }
+
+    /// The same with [chips from another crate](crate::nec). They are asked first, also for a chip
+    /// that the core has.
+    ///
+    /// # Errors
+    /// The file is no game, or it needs a chip that is not there.
+    pub fn load_with(file: &[u8], settings: &Settings, chips: NecChips) -> Result<Self, Error> {
         let cartridge = Cartridge::load(file)?;
         let video = settings.video.unwrap_or(cartridge.video());
-        let bus = Bus::new(cartridge, video, settings.memory, settings.time);
+        let (map, size) = (cartridge.map(), cartridge.rom_size());
+        let chip =
+            cartridge.chip().map(|kind| Chip::new(kind, video, map, size, settings.time, chips));
+        let bus = Bus::new(cartridge, video, settings.memory, chip.transpose()?);
         let mut console = Self { cpu: Cpu::new(), bus, video, time: settings.time, kept: None };
         console.keep();
         Ok(console)
@@ -112,7 +126,8 @@ impl Console {
 
     /// What the battery keeps, after a frame, if there is one. With a clock, it is the cartridge's
     /// RAM and then the clock's registers with the time that they were from. These only change
-    /// when the game uses the clock, as the time since then is added when they are put back.
+    /// when the game uses the clock, as the time since then is added when they are put back. A
+    /// chip with memory of its own has that there instead.
     #[must_use]
     pub fn battery(&self) -> Option<&[u8]> {
         self.kept.as_deref().or_else(|| self.bus.cartridge.battery())
@@ -123,14 +138,18 @@ impl Console {
     /// the RAM alone fits too, and leaves the clock.
     pub fn load_battery(&mut self, kept: &[u8]) -> bool {
         let size = self.bus.cartridge.ram_size();
-        let Some((ram, clock)) = kept.split_at_checked(size).filter(|_| self.kept.is_some()) else {
+        let Some((ram, rest)) = kept.split_at_checked(size).filter(|_| self.kept.is_some()) else {
             return self.bus.cartridge.load_battery(kept);
         };
         // Nothing changes unless both fit.
         let mut chip = self.bus.chip.clone();
-        let fits = clock.is_empty()
-            || chip.as_mut().is_some_and(|chip| chip.load_clock(clock, self.time, self.bus.clock));
-        if fits && self.bus.cartridge.load_battery(ram) {
+        let fits = if rest.is_empty() {
+            size != 0
+        } else {
+            let now = self.bus.clock;
+            chip.as_mut().is_some_and(|chip| chip.load_kept(rest, self.time, now))
+        };
+        if fits && (size == 0 || self.bus.cartridge.load_battery(ram)) {
             self.bus.chip = chip;
             self.bus.clock_written = true;
             self.keep();
@@ -139,16 +158,21 @@ impl Console {
         false
     }
 
-    /// Takes what the battery keeps, for a cartridge with a clock.
+    /// Takes what the battery keeps, for a chip with a clock or memory.
     fn keep(&mut self) {
         let now = self.bus.clock;
         if self.bus.clock_written {
             self.bus.clock_written = false;
-            let clock = self.bus.chip.as_mut().and_then(|chip| chip.clock_battery(now));
+            let clock = self.bus.chip.as_mut().and_then(|chip| chip.kept(now));
             self.kept = clock.map(|clock| [&*self.bus.cartridge.ram_mut(), &clock].concat());
         } else if let Some(kept) = &mut self.kept {
             let ram = self.bus.cartridge.ram_mut();
-            kept[..ram.len()].copy_from_slice(ram);
+            let (first, rest) = kept.split_at_mut(ram.len());
+            first.copy_from_slice(ram);
+            let memory = self.bus.chip.as_ref().and_then(Chip::memory);
+            if let Some(memory) = memory.filter(|memory| memory.len() == rest.len()) {
+                rest.copy_from_slice(memory);
+            }
         }
     }
 
@@ -222,7 +246,11 @@ impl Console {
                 Some(ChipKind::Cx4) => 1,
                 Some(ChipKind::SuperFx) => 2,
                 Some(ChipKind::Sa1) => 3,
-                Some(ChipKind::Dsp) => 4,
+                Some(ChipKind::Nec(Nec::Dsp1)) => 4,
+                Some(ChipKind::Nec(Nec::Dsp2)) => 10,
+                Some(ChipKind::Nec(Nec::Dsp3)) => 11,
+                Some(ChipKind::Nec(Nec::Dsp4)) => 12,
+                Some(ChipKind::Nec(Nec::St010)) => 13,
                 Some(ChipKind::Sdd1) => 5,
                 Some(ChipKind::Spc7110 { clock: false }) => 6,
                 Some(ChipKind::Spc7110 { clock: true }) => 7,

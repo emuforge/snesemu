@@ -26,6 +26,8 @@ use std::fmt;
 
 use forge_state::state_enum;
 
+use crate::nec::Nec;
+
 /// The bits of an address in a page.
 pub(crate) const PAGE_BITS: u32 = 13;
 pub(crate) const PAGES: usize = 1 << (24 - PAGE_BITS);
@@ -68,9 +70,8 @@ pub enum ChipKind {
     SuperFx,
     /// The SA-1, a second 65C816.
     Sa1,
-    /// A DSP-1, a processor for mathematics. **It can be a DSP-4,** as the header does not say
-    /// which one it is.
-    Dsp,
+    /// A chip of NEC's kind. Most of them are only there with [another crate](crate::nec).
+    Nec(Nec),
     /// The OBC1, which helps with sprites.
     Obc1,
     /// The S-RTC, a clock.
@@ -225,11 +226,10 @@ impl Cartridge {
             Some("Cx4") => Some(ChipKind::Cx4),
             Some("Super FX") => Some(ChipKind::SuperFx),
             Some("SA-1") => Some(ChipKind::Sa1),
-            // In fullsnes' table of boards, only a DSP-2 or DSP-3 is on these.
-            Some("DSP") if map == Map::LoRom && header[0x18] != 0 && rom.len() <= 0x10_0000 => {
-                return Err(Error::Chip("DSP-2 or DSP-3"));
-            }
-            Some("DSP") => Some(ChipKind::Dsp),
+            Some("DSP") => Some(ChipKind::Nec(dsp(header, map, rom.len())?)),
+            // In fullsnes' table of boards, the ST010 has 1 MB of ROM, and the ST011 has 512 KB.
+            Some("ST010 or ST011") if rom.len() > 0x8_0000 => Some(ChipKind::Nec(Nec::St010)),
+            Some("ST010 or ST011") => return Err(Error::Chip("ST011")),
             Some("S-DD1") => Some(ChipKind::Sdd1),
             Some("SPC7110") => Some(ChipKind::Spc7110 { clock: header[0x16] == 0xF9 }),
             Some(chip) => return Err(Error::Chip(chip)),
@@ -507,6 +507,24 @@ fn chip(rom: &[u8], map: Map) -> Option<&'static str> {
     })
 }
 
+/// Which DSP it is. The header only says that there is one. **fullsnes' table of boards** has the
+/// DSP-2 on a LoROM board with 1 MB and 32 KB of RAM, and the DSP-3 on one with 8 KB.
+///
+/// The DSP-4 is on the same board as a DSP-1, without RAM. **Telling them apart is a guess:** the games with a
+/// DSP-4 have more than 512 KB of fast ROM, and the one with a DSP-1 on such a board has 512 KB of slow ROM.
+fn dsp(header: &[u8], map: Map, size: usize) -> Result<Nec, Error> {
+    if map != Map::LoRom || size > 0x10_0000 {
+        return Ok(Nec::Dsp1);
+    }
+    match header[0x18] {
+        0 if size > 0x8_0000 && header[0x15] & 0x10 != 0 => Ok(Nec::Dsp4),
+        0 => Ok(Nec::Dsp1),
+        3 => Ok(Nec::Dsp3),
+        5 => Ok(Nec::Dsp2),
+        _ => Err(Error::Chip("DSP-2 or DSP-3")),
+    }
+}
+
 /// How much RAM a Super FX has. The extended header says it, at $FFBD, and early games do not have
 /// that header. They get 32 KB, as fullsnes has it for one of them. For others, it is a guess.
 fn super_fx_ram(rom: &[u8], map: Map) -> usize {
@@ -602,11 +620,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_chip_that_is_not_there_is_named() {
-        for (kind, sub, ram, name) in [
-            (0x05, 0, 3, "DSP-2 or DSP-3"),
-            (0xF5, 0x01, 3, "ST010 or ST011"),
-            (0xF5, 0x02, 3, "ST018"),
-        ] {
+        for (kind, sub, ram, name) in [(0x05, 0, 4, "DSP-2 or DSP-3"), (0xF5, 0x02, 3, "ST018")] {
             let mut rom = rom(MB, Map::LoRom, kind, ram);
             rom[0x7FBF] = sub;
             assert_eq!(Cartridge::load(&rom).unwrap_err(), Error::Chip(name));
@@ -631,8 +645,9 @@ pub(crate) mod tests {
         for (map, kind, sub, chip) in [
             (Map::LoRom, 0xF3, 0x10, ChipKind::Cx4),
             (Map::LoRom, 0x35, 0xFF, ChipKind::Sa1),
-            (Map::LoRom, 0x03, 0xFF, ChipKind::Dsp),
-            (Map::HiRom, 0x05, 0xFF, ChipKind::Dsp),
+            (Map::LoRom, 0x03, 0xFF, ChipKind::Nec(Nec::Dsp1)),
+            (Map::HiRom, 0x05, 0xFF, ChipKind::Nec(Nec::Dsp1)),
+            (Map::LoRom, 0xF6, 0x01, ChipKind::Nec(Nec::St010)),
             (Map::LoRom, 0x25, 0xFF, ChipKind::Obc1),
             (Map::HiRom, 0x55, 0xFF, ChipKind::Srtc),
             (Map::LoRom, 0x43, 0xFF, ChipKind::Sdd1),
@@ -643,6 +658,32 @@ pub(crate) mod tests {
             rom[map.header() - 1] = sub;
             assert_eq!(Cartridge::load(&rom).map(|c| c.chip()), Ok(Some(chip)));
         }
+    }
+
+    #[test]
+    fn the_board_says_which_dsp_it_is() {
+        // fullsnes' table of boards, and the headers of the games that have them.
+        for (map, size, mode, ram, which) in [
+            (Map::LoRom, MB, 0x20, 5, Nec::Dsp2),
+            (Map::LoRom, MB, 0x30, 3, Nec::Dsp3),
+            (Map::LoRom, MB, 0x30, 0, Nec::Dsp4),
+            (Map::LoRom, MB, 0x20, 0, Nec::Dsp1),
+            (Map::LoRom, MB / 2, 0x20, 0, Nec::Dsp1),
+            (Map::LoRom, MB / 2, 0x30, 0, Nec::Dsp1),
+            (Map::LoRom, MB + MB / 2, 0x30, 3, Nec::Dsp1),
+            (Map::HiRom, MB, 0x31, 0, Nec::Dsp1),
+            (Map::HiRom, MB, 0x31, 3, Nec::Dsp1),
+            (Map::HiRom, MB, 0x31, 5, Nec::Dsp1),
+        ] {
+            let mut rom = rom(size, map, if ram == 0 { 3 } else { 5 }, ram);
+            rom[map.header() + 0x15] = mode;
+            let found = Cartridge::load(&rom).map(|c| c.chip());
+            assert_eq!(found, Ok(Some(ChipKind::Nec(which))), "{size:X} {mode:X} {ram}");
+        }
+        // The ST011 is on the same board as the ST010, with half of the ROM.
+        let mut rom = rom(MB / 2, Map::LoRom, 0xF6, 0);
+        rom[0x7FBF] = 0x01;
+        assert_eq!(Cartridge::load(&rom).unwrap_err(), Error::Chip("ST011"));
     }
 
     /// Each 32 KB has its number, and the sum is right.

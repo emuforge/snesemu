@@ -4,6 +4,7 @@
 use super::*;
 use crate::cartridge::{Map, tests::rom};
 use crate::chip::Chip;
+use crate::nec::tests::{all, newer, others};
 
 /// Numbers that look random, and are the same each time (xorshift).
 struct Random(u64);
@@ -46,9 +47,13 @@ enum Kind {
     Spc7110,
     Obc1,
     Srtc,
+    /// A DSP-2 from another crate.
+    Dsp2,
+    /// And an ST010, whose memory has a battery.
+    St010,
 }
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 12] = [
     Kind::Plain(Map::LoRom),
     Kind::Plain(Map::HiRom),
     Kind::Cx4,
@@ -59,6 +64,8 @@ const KINDS: [Kind; 10] = [
     Kind::Spc7110,
     Kind::Obc1,
     Kind::Srtc,
+    Kind::Dsp2,
+    Kind::St010,
 ];
 
 /// 2000-02-28 23:59:58.
@@ -253,6 +260,15 @@ fn chip_part(random: &mut Random, kind: Kind, code: &mut Vec<u8>) {
             store(code, 0x4820 + u16::from(a % 16), b);
             read(code, 0x4828 + u16::from(c % 8), b);
         }
+        // Values, the status, and memory.
+        (Kind::Dsp2, 0..=2) => code.extend([0xA9, a, 0x8F, b, 0x80, 0x20 | c & 0x9F]),
+        (Kind::Dsp2, _) => {
+            code.extend([0xAF, a, 0x80 | b & 0x40, 0x20 | c & 0x9F, 0x8F, a, 0x00, 0x7F]);
+        }
+        (Kind::St010, 0..=2) => code.extend([0xA9, a, 0x8F, b & 1, 0, 0x60 | c & 0x88]),
+        (Kind::St010, _) => {
+            code.extend([0xAF, a & 1, b & 0x0F, 0x60 | c & 8, 0x8F, a, 0x00, 0x7F]);
+        }
         (Kind::Obc1, 0..=3) => store(code, 0x7FF0 + u16::from(a & 7), b),
         (Kind::Obc1, _) => read(code, 0x7FF0 + u16::from(a & 7), b),
         // The clock is set or read, or anything is sent.
@@ -316,7 +332,7 @@ fn sa1_part(random: &mut Random, code: &mut Vec<u8>) {
 fn chip_program(random: &mut Random, kind: Kind) -> Vec<u8> {
     let mut code = Vec::new();
     match kind {
-        Kind::Plain(_) | Kind::Dsp1 | Kind::Obc1 | Kind::Srtc => {}
+        Kind::Plain(_) | Kind::Dsp1 | Kind::Obc1 | Kind::Srtc | Kind::Dsp2 | Kind::St010 => {}
         // Data to decompress.
         Kind::Sdd1 | Kind::Spc7110 => code.extend((0..0x800).map(|_| random.byte())),
         // Jumps, waits, accesses to the cartridge, and anything.
@@ -373,6 +389,8 @@ fn game(random: &mut Random, kind: Kind) -> Vec<u8> {
         Kind::Spc7110 => (Map::HiRom, 0xF9, 0x11_0000),
         Kind::Obc1 => (Map::LoRom, 0x25, 0x1_0000),
         Kind::Srtc => (Map::HiRom, 0x55, 0x1_0000),
+        Kind::Dsp2 => (Map::LoRom, 0x05, 0x1_0000),
+        Kind::St010 => (Map::LoRom, 0xF6, 0x10_0000),
     };
     let mut file = rom(size, map, chip, 5);
     if kind == Kind::Spc7110 {
@@ -394,6 +412,9 @@ fn game(random: &mut Random, kind: Kind) -> Vec<u8> {
     bank[usize::from(SA1_HANDLER) - 0x8000..][..handler.len()].copy_from_slice(&handler);
     if kind == Kind::Cx4 {
         bank[0x7FBF] = 0x10;
+    }
+    if kind == Kind::St010 {
+        bank[0x7FBF] = 0x01;
     }
     let vectors = [(0x4, 0x04), (0x6, 0x00), (0xA, 0x08), (0xE, 0x0C), (0x14, 0x04), (0x1A, 0x08)];
     for (vector, jump) in vectors.into_iter().chain([(0x1E, 0x0C)]) {
@@ -419,7 +440,7 @@ const SOUND: [u8; 79] = [
 /// Turns a console on, and puts a random program into its memory.
 fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Console {
     let settings = Settings { video: Some(video), memory: random.byte(), time: TIME };
-    let mut console = Console::load(file, &settings).expect("a game");
+    let mut console = Console::load_with(file, &settings, others).expect("a game");
 
     let mut code = vec![0x58];
     store(&mut code, 0x2183, 1);
@@ -436,7 +457,14 @@ fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Con
                 store(&mut code, at, value);
             }
         }
-        Kind::SuperFx | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 | Kind::Obc1 | Kind::Srtc => {}
+        Kind::SuperFx
+        | Kind::Dsp1
+        | Kind::Sdd1
+        | Kind::Spc7110
+        | Kind::Obc1
+        | Kind::Srtc
+        | Kind::Dsp2
+        | Kind::St010 => {}
         Kind::Sa1 => {
             let [low, high] = CHIP_PROGRAM.to_le_bytes();
             let [handler, page] = SA1_HANDLER.to_le_bytes();
@@ -459,7 +487,14 @@ fn console_of(random: &mut Random, kind: Kind, video: Video, file: &[u8]) -> Con
     let irq = handlers.len();
     handlers.extend([0x48, 0xAD, 0x11, 0x42, 0xE6, 0x11]);
     match kind {
-        Kind::Plain(_) | Kind::Dsp1 | Kind::Sdd1 | Kind::Spc7110 | Kind::Obc1 | Kind::Srtc => {}
+        Kind::Plain(_)
+        | Kind::Dsp1
+        | Kind::Sdd1
+        | Kind::Spc7110
+        | Kind::Obc1
+        | Kind::Srtc
+        | Kind::Dsp2
+        | Kind::St010 => {}
         Kind::Cx4 => [1, 0].into_iter().for_each(|value| store(&mut handlers, 0x7F51, value)),
         Kind::SuperFx => handlers.extend([0xAD, 0x31, 0x30]),
         Kind::Sa1 => store(&mut handlers, 0x2202, 0xA0),
@@ -527,9 +562,14 @@ fn chip_works(console: &Console) -> bool {
         Some(Chip::SuperFx(gsu, _)) => gsu.running(),
         Some(Chip::Sa1(sa1)) => sa1.processor_time() > sa1.time(),
         // They are only at work in an access, or have no work that stays.
-        Some(Chip::Dsp1(..) | Chip::Sdd1(_) | Chip::Spc7110(_) | Chip::Obc1(_) | Chip::Srtc(_)) => {
-            false
-        }
+        Some(
+            Chip::Dsp1(..)
+            | Chip::Nec(..)
+            | Chip::Sdd1(_)
+            | Chip::Spc7110(_)
+            | Chip::Obc1(_)
+            | Chip::Srtc(_),
+        ) => false,
     }
 }
 
@@ -572,7 +612,7 @@ fn check_going_on(kind: Kind, video: Video, seed: u64) {
         let mut never_saved = plain.clone();
         let state = plain.save_state();
         let settings = Settings { video: Some(video), memory: random.byte(), time: TIME };
-        let mut new = Console::load(&file, &settings).expect("a game");
+        let mut new = Console::load_with(&file, &settings, others).expect("a game");
         for loaded in [&mut new, &mut other] {
             loaded.load_state(&state).expect("a state");
             assert!(loaded.save_state() == state, "{at}");
@@ -858,6 +898,75 @@ fn no_damaged_state_can_stop_one_with_an_s_rtc() {
     check_damage(Kind::Srtc, Moment::Any, 0xAAAA_BBBB_CCCC_DDD9);
 }
 
+#[test]
+fn no_damaged_state_can_stop_one_with_a_chip_from_another_crate() {
+    check_damage(Kind::St010, Moment::Any, 0xBBBB_CCCC_DDDD_EEEB);
+}
+
+#[test]
+fn only_another_crate_has_most_of_necs_chips_and_it_is_asked_first() {
+    let mut random = Random(5);
+    let settings = Settings::default();
+    for (kind, which) in [(Kind::Dsp2, "DSP-2"), (Kind::St010, "ST010")] {
+        let file = game(&mut random, kind);
+        assert_eq!(Console::load(&file, &settings).err(), Some(Error::Chip(which)));
+        let console = Console::load_with(&file, &settings, others).expect("a game");
+        assert_eq!(console.unknown_to_chip().as_deref(), Some("not a real one"));
+    }
+    // The core has its own DSP-1, when the other one has none.
+    let file = game(&mut random, Kind::Dsp1);
+    let chip = |chips| Console::load_with(&file, &settings, chips).expect("a game").bus.chip;
+    assert!(matches!(chip(others), Some(Chip::Dsp1(..))));
+    assert!(matches!(chip(all), Some(Chip::Nec(..))));
+    assert!(chip(all) == chip(all) && chip(all) != chip(others));
+}
+
+#[test]
+fn a_state_only_goes_into_the_same_version_of_the_same_crates_chip() {
+    let mut random = Random(6);
+    let settings = Settings::default();
+    let file = game(&mut random, Kind::St010);
+    let load = |chips| Console::load_with(&file, &settings, chips).expect("a game");
+    let state = load(others).save_state();
+    assert_eq!(load(others).load_state(&state), Ok(()));
+    let mut other = load(newer);
+    let before = other.save_state();
+    let error = "this state is from another version of the cartridge's chip".to_owned();
+    assert_eq!(other.load_state(&state), Err(error));
+    assert!(other.save_state() == before);
+    // Neither does one of the core's own DSP-1 go into another one, or the other way round.
+    let file = game(&mut random, Kind::Dsp1);
+    let load = |chips| Console::load_with(&file, &settings, chips).expect("a game");
+    let (mut own, mut added) = (load(others), load(all));
+    let states = [own.save_state(), added.save_state()];
+    assert!(own.load_state(&states[1]).is_err() && added.load_state(&states[0]).is_err());
+}
+
+#[test]
+fn a_battery_keeps_the_memory_of_a_chip_from_another_crate() {
+    let mut random = Random(7);
+    let mut file = game(&mut random, Kind::St010);
+    // As in the real cartridge, there is no other RAM.
+    file[0x7FD8] = 0;
+    let load = || Console::load_with(&file, &Settings::default(), others).expect("a game");
+    let mut console = load();
+    assert_eq!(console.battery(), Some(&[0xFF; 0x1000][..]));
+    console.bus.store(0x68_0FFF, 0x5A);
+    // The chip changes its memory by itself, some time after this.
+    console.bus.store(0xE0_0000, 0x33);
+    assert_eq!(console.bus.load(0x60_0001), 0);
+    console.run_frame([0; 2]);
+    let kept = console.battery().expect("a battery").to_vec();
+    assert_eq!((kept.len(), kept[0], kept[0xFFF]), (0x1000, 0x33, 0x5A));
+    let mut later = load();
+    assert!(!later.load_battery(&kept[1..]) && !later.load_battery(&[]));
+    assert!(later.load_battery(&kept));
+    assert_eq!(later.battery(), Some(&kept[..]));
+    assert_eq!([0x68_0000, 0xEF_0FFF].map(|at| later.bus.load(at)), [0x33, 0x5A]);
+    later.reset();
+    assert_eq!(later.bus.load(0x68_0FFF), 0x5A);
+}
+
 /// A console with a cartridge that has an SPC7110 and a clock, at a time.
 fn with_clock(time: u64) -> Console {
     let mut random = Random(9);
@@ -927,7 +1036,9 @@ fn the_layout_of_a_state_is_the_one_of_its_version() {
         [10981133087580633158, 7700216350836657341, 2245677303522539895, 5255591618205767390];
     let [dsp1, sdd1, spc7110] = [11262974344656637225, 16460546538192501949, 16212824066204827674];
     let [obc1, srtc] = [1093327018428704641, 4375875381791987735];
-    let chips = [cx4, gsu, sa1, dsp1, sdd1, spc7110, obc1, srtc];
+    // With the made-up chip of the tests.
+    let [dsp2, st010] = [11513435626682398329, 13278075817804478073];
+    let chips = [cx4, gsu, sa1, dsp1, sdd1, spc7110, obc1, srtc, dsp2, st010];
     assert_eq!(layouts[..2], [plain, plain]);
     assert_eq!(layouts[2..], chips);
 }

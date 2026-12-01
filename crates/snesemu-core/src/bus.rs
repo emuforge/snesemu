@@ -165,7 +165,7 @@ pub struct Bus {
 
 impl Bus {
     /// A console that was just turned on.
-    pub(crate) fn new(cartridge: Cartridge, video: Video, fill: u8, time: u64) -> Self {
+    pub(crate) fn new(cartridge: Cartridge, video: Video, fill: u8, chip: Option<Chip>) -> Self {
         let region = match video {
             Video::Ntsc => Region::Ntsc,
             Video::Pal => Region::Pal,
@@ -182,9 +182,7 @@ impl Bus {
             main_address: 0,
             places: Box::new([Place::Open; PAGES]),
             speeds: Box::new([8; PAGES]),
-            chip: cartridge
-                .chip()
-                .map(|kind| Chip::new(kind, video, cartridge.map(), cartridge.rom_size(), time)),
+            chip,
             chip_at: NEVER,
             chip_irq: false,
             clock_written: true,
