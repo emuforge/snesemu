@@ -4,8 +4,10 @@
 //! Registers"), and the SNESdev Wiki, "DSP envelopes". fullsnes, "SNES APU DSP ADSR/Gain
 //! Envelope", agrees where nothing else is said.
 
+use forge_state::{state_enum, state_struct};
+
 /// The counter goes down from here to 0.
-const COUNTER_TOP: u16 = 0x77FF;
+pub(crate) const COUNTER_TOP: u16 = 0x77FF;
 
 /// How many samples there are between the events of a rate. Each group of three rates has
 /// half the periods of the one before. Rate 0 has no events, and its 1 is not used.
@@ -60,6 +62,7 @@ pub(crate) enum Stage {
     Sustain,
     Release,
 }
+state_enum!(Stage { Attack, Decay, Sustain, Release });
 
 /// The envelope of one voice.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +74,7 @@ pub(crate) struct Envelope {
     /// did not let it be used. The next step of "bent increase" depends on it.
     calculated: i32,
 }
+state_struct!(Envelope { stage, level, calculated });
 
 impl Envelope {
     pub const fn new() -> Self {

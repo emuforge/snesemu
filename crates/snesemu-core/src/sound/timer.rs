@@ -11,6 +11,8 @@
 //! - The count and the output are cleared when a timer is turned on ("S-SMP"), and not while it is
 //!   off (fullsnes).
 
+use forge_state::state_struct;
+
 /// A timer. Times are in the sound processor's cycles since the console was turned on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timer {
@@ -25,8 +27,16 @@ pub struct Timer {
     count: u8,
     output: u8,
 }
+// The divider is how the timer was made.
+state_struct!(Timer { time, on, running, target, count, output } skip { divider });
 
 impl Timer {
+    /// Whether it can be like this: it was loaded. It was saved after it was brought up to `now`.
+    #[must_use]
+    pub const fn is_sane(&self, now: u64) -> bool {
+        self.time == now && self.output < 16
+    }
+
     /// A timer whose divider has `1 << divider` cycles.
     #[must_use]
     pub const fn new(divider: u32) -> Self {

@@ -15,6 +15,7 @@
 //! So what a step does depends only on what there was when it started, and not on how far the chip
 //! has to run. Running in other pieces cannot change anything.
 
+use forge_state::{state_enum, state_struct};
 use snes_65816::{Bus, Cpu, Interrupts};
 
 use crate::NEVER;
@@ -24,7 +25,10 @@ use crate::map::{self, Area, Low, Map};
 use crate::math::Math;
 use crate::signals::{Signals, own};
 use crate::timer::Timer;
-use crate::timing::{CYCLE, Costs, FIRST_WRITE, Uses};
+use crate::timing::{CYCLE, Costs, FIRST_WRITE, LONGEST, Uses};
+
+/// Times are below this, so that no sum of them is too large. It is 100 years.
+const LAST: u64 = 1 << 56;
 
 /// The most writes of one step: BRK, COP and interrupts push four bytes.
 const MOST_WRITES: usize = 4;
@@ -36,6 +40,7 @@ enum Place {
     BwRam,
     Register,
 }
+state_enum!(Place { IRam, BwRam, Register });
 
 /// A write that is allowed, and has its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +52,7 @@ struct Write {
     mask: u8,
     value: u8,
 }
+state_struct!(Write { time, place, at, mask, value });
 
 /// The writes that still have to happen, in their order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +61,18 @@ pub(crate) struct Held {
     writes: [Write; MOST_WRITES],
     count: usize,
 }
+state_struct!(Held { writes, count });
 
 impl Held {
+    /// Whether they can be like this: they were loaded. They come in their order, after the time of
+    /// the state and not after the end of the step that makes them. Their places are safe.
+    fn is_sane(&self, now: u64, end: u64) -> bool {
+        let Some((held, others)) = self.writes.split_at_checked(self.count) else { return false };
+        held.is_sorted_by_key(|write| write.time)
+            && held.iter().all(|write| now < write.time && write.time <= end)
+            && others.iter().all(|write| *write == Self::NONE)
+    }
+
     const NONE: Write = Write { time: 0, place: Place::IRam, at: 0, mask: 0, value: 0 };
     pub(crate) const EMPTY: Self = Self { writes: [Self::NONE; MOST_WRITES], count: 0 };
 
@@ -106,8 +122,39 @@ pub(crate) struct Chip {
     pub math: Math,
     pub bits: Bits,
 }
+// `costs` follows from the others: `Chip::loaded`.
+state_struct!(Chip {
+    now,
+    clock,
+    held,
+    main_uses,
+    i_ram,
+    map,
+    signals,
+    timer,
+    dma,
+    math,
+    bits,
+} skip { costs });
 
 impl Chip {
+    /// Finds what is not in a state, and says whether the rest can be.
+    pub(crate) fn loaded(&mut self, cpu: &Cpu) -> bool {
+        self.find_costs();
+        // A processor that does not run stays behind, and goes on from now.
+        let runs = self.signals.runs() && cpu.next != snes_65816::Next::Stopped;
+        let now = self.now;
+        now < LAST
+            && self.clock < now + LONGEST
+            && (self.clock >= now || !runs)
+            && self.held.is_sane(now, self.clock)
+            && self.signals.is_sane()
+            && self.timer.loaded(now)
+            && self.dma.is_sane(now)
+            && self.math.is_sane(now)
+            && self.bits.is_sane()
+    }
+
     /// CFR's flags at a time that is not before `now`. Flags that a write still has to clear are
     /// set.
     #[inline(always)]

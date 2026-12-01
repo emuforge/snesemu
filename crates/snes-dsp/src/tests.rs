@@ -1,4 +1,7 @@
-//! Compares each shortcut with the exact steps, from random states.
+//! Compares each shortcut with the exact steps, and loaded states with what was saved, from random
+//! states.
+
+use forge_state::{StateIo, Stateful};
 
 use crate::access::{Access, Pages};
 use crate::dsp::{Dsp, KOFF, KON, Memory, PMON, RAM_SIZE};
@@ -318,4 +321,134 @@ fn without_sound_all_that_a_program_can_see_is_the_same() {
             assert_eq!(same, silent, "{what}");
         }
     }
+}
+
+fn save(dsp: &mut Dsp) -> Vec<u8> {
+    let mut io = StateIo::save();
+    dsp.state(&mut io);
+    io.into_bytes()
+}
+
+fn load(dsp: &mut Dsp, state: &[u8]) -> Result<(), String> {
+    let mut io = StateIo::load(state.to_vec());
+    dsp.state(&mut io);
+    io.failed().map_or(Ok(()), |why| Err(why.to_owned()))
+}
+
+#[test]
+fn a_loaded_chip_goes_on_as_the_one_that_was_saved() {
+    let mut random = Random(0x1357_2468_0ACE_0BDF);
+    let mut steps_seen = [false; 32];
+    for seed in 0..150 {
+        let mut ram = ram(&mut random);
+        let mut dsp = busy(&mut random, &mut ram);
+        // It has the state of something else.
+        let mut other = busy(&mut random, &mut self::ram(&mut Random(seed + 1)));
+        for part in 0..20 {
+            write(&mut random, &mut dsp);
+            let before = random.below(100);
+            dsp.run(before, &mut ram, &mut |_, _| {});
+            steps_seen[usize::from(dsp.next_step())] = true;
+            let state = save(&mut dsp);
+            let mut new = Dsp::new();
+            load(&mut new, &state).unwrap();
+            load(&mut other, &state).unwrap();
+            assert!(new == dsp && other == dsp, "seed {seed}, part {part}");
+            assert_eq!(save(&mut new), state);
+
+            // All go on in a RAM of their own, and one of them does many steps at once.
+            let (mut rams, mut late_ram) = ([ram.clone(), ram.clone(), ram.clone()], ram.clone());
+            let (mut late, mut sound) = (new.clone(), Vec::new());
+            let mut plain = dsp.clone();
+            for piece in 0..6 {
+                let mut again = [Random(random.0), Random(random.0), Random(random.0)];
+                write(&mut random, &mut plain);
+                write(&mut again[0], &mut new);
+                write(&mut again[1], &mut other);
+                write(&mut again[2], &mut late);
+                let count = random.below(60);
+                for _ in 0..count {
+                    let made = [&mut plain, &mut new, &mut other]
+                        .into_iter()
+                        .zip(&mut rams)
+                        .map(|(dsp, ram)| dsp.step(ram));
+                    let made: Vec<_> = made.collect();
+                    assert!(made[0] == made[1] && made[0] == made[2]);
+                    assert!(new == plain && other == plain, "seed {seed}, {part}, {piece}");
+                    sound.extend(made[0]);
+                }
+                late.run(count, &mut late_ram, &mut |left, right| {
+                    assert_eq!(sound.remove(0), (left, right));
+                });
+                assert!(late == plain && sound.is_empty(), "seed {seed}, {part}, {piece}");
+            }
+            assert!(rams.iter().all(|ram| *ram == late_ram));
+        }
+    }
+    assert_eq!(steps_seen, [true; 32]);
+}
+
+#[test]
+fn whether_the_sound_is_on_is_not_in_a_state() {
+    let mut random = Random(0x4444_1234_ABCD_0007);
+    for seed in 0..100 {
+        let mut ram = ram(&mut random);
+        let mut dsp = busy(&mut random, &mut ram);
+        let state = save(&mut dsp);
+        let mut silent = Dsp::new();
+        silent.set_sound(false);
+        load(&mut silent, &state).unwrap();
+        let mut same = dsp.clone();
+        same.set_sound(false);
+        assert_eq!(silent, same, "seed {seed}");
+
+        // One that had no sound has it where it is loaded, from the next sample on.
+        load(&mut dsp, &save(&mut silent)).unwrap();
+        let steps = 32 - u32::from(dsp.next_step()) + 32 * 5;
+        let mut samples = 0;
+        dsp.run(steps, &mut ram, &mut |_, _| samples += 1);
+        assert!(samples >= 5, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_damaged_state_is_refused_or_runs() {
+    let mut random = Random(0x9999_5678_1234_0003);
+    let (mut refused, mut ran) = (0, 0);
+    for _ in 0..8 {
+        let mut ram = ram(&mut random);
+        let mut dsp = busy(&mut random, &mut ram);
+        dsp.write(0x6C, 0x1F);
+        let state = save(&mut dsp);
+        for length in 0..state.len() {
+            assert!(load(&mut Dsp::new(), &state[..length]).is_err(), "{length}");
+        }
+        for at in 0..state.len() {
+            for value in [0, 1, 0x3F, 0x40, 0x7F, 0x80, 0xFF, random.byte()] {
+                let mut damaged = state.clone();
+                damaged[at] = value;
+                let mut dsp = Dsp::new();
+                if load(&mut dsp, &damaged).is_err() {
+                    refused += 1;
+                    continue;
+                }
+                ran += 1;
+                let samples = 1 + random.below(40);
+                dsp.access(&ram, samples);
+                (0..40).for_each(|_| _ = dsp.step(&mut ram));
+                dsp.access(&ram, samples);
+                dsp.run(700, &mut ram, &mut |_, _| {});
+            }
+        }
+    }
+    assert!(refused > 1000 && ran > 1000, "{refused} were refused and {ran} ran");
+}
+
+/// When this fails, what is in a state changed: give its section a new version, and still read
+/// the one before.
+#[test]
+fn the_layout_of_a_state_is_the_one_of_its_version() {
+    let mut io = StateIo::probe();
+    Dsp::new().state(&mut io);
+    assert_eq!(io.shape_hash(), 3932490941141331536, "{}", io.shape());
 }

@@ -13,4 +13,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+forge-state.workspace = true
 snes-65816 = { path = "../snes-65816" }

@@ -4,6 +4,8 @@
 //! Formats: SNESdev Wiki, "PPU registers", and Super Famicom Development Wiki,
 //! "Registers" (anomie's register document).
 
+use forge_state::state_struct;
+
 /// The latches between the two writes of a register.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Latches {
@@ -14,6 +16,7 @@ pub struct Latches {
     /// The last byte written to any of $210D, $210E and $211B-$2120.
     mode7: u8,
 }
+state_struct!(Latches { scroll, scroll_x, mode7 });
 
 /// What was written to the registers that the picture depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,8 +64,40 @@ pub struct Registers {
     /// $2133: interlace, overscan, pseudo-hires and EXTBG.
     pub setini: u8,
 }
+state_struct!(Registers {
+    inidisp,
+    obsel,
+    bgmode,
+    mosaic,
+    bgsc,
+    tiles,
+    hofs,
+    vofs,
+    m7sel,
+    matrix,
+    m7_scroll,
+    m7_centre,
+    window_select,
+    window_edges,
+    window_logic,
+    screens,
+    windowed,
+    cgwsel,
+    cgadsub,
+    fixed_colour,
+    setini,
+});
 
 impl Registers {
+    /// Whether they can be like this: they were loaded. Those that are not here have all values.
+    pub fn is_sane(&self) -> bool {
+        let is_13_bits = |&value: &i16| (-0x1000..0x1000).contains(&value);
+        self.tiles.iter().all(|&tiles| tiles < 0x10)
+            && self.hofs.iter().chain(&self.vofs).all(|&scroll| scroll < 0x400)
+            && self.m7_scroll.iter().chain(&self.m7_centre).all(is_13_bits)
+            && self.fixed_colour < 0x8000
+    }
+
     /// The registers at power-on. fullsnes, "SNES I/O Map" has forced blank, BGMODE's low
     /// four bits set, M7A and M7B as -1, and SETINI as 0. It does not know the others,
     /// which are 0 here (a guess).

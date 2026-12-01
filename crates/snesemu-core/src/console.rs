@@ -1,10 +1,11 @@
 //! The console: the main processor on its [`Bus`], a frame at a time.
 
+use forge_state::{StateIo, Stateful};
 use snes_65816::Cpu;
 use snes_ppu::Picture;
 
 use crate::bus::Bus;
-use crate::cartridge::{Cartridge, Error, Video};
+use crate::cartridge::{Cartridge, ChipKind, Error, Video};
 
 /// What has to be the same for two runs to be the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,15 +45,17 @@ impl Console {
     }
 
     /// Runs until the next picture is finished, at the start of V-blank. The buttons of both pads
-    /// are as in [`crate::input::button`]. The sound is what was made since the last time.
+    /// are as in [`crate::input::button`]. The sound is what is made from now until then.
     pub fn run_frame(&mut self, held: [u16; 2]) {
+        // Only after a step is anything late, and that is from before these buttons and this sound.
+        self.bus.catch_up();
         self.bus.sound.clear_samples();
         self.bus.pads.set(held);
         let frame = self.bus.frames;
         while self.bus.frames == frame {
             self.cpu.step(&mut self.bus);
         }
-        self.bus.finish_frame();
+        self.bus.catch_up();
     }
 
     /// Runs one step of the main processor, for tests and tools.
@@ -103,6 +106,84 @@ impl Console {
         self.bus.cartridge.load_battery(kept)
     }
 
+    /// Everything that can change, and nothing of the game's file. It can be saved at any time, also
+    /// between two [`Console::step`]s, and the console goes on as without it. The same moment
+    /// always has the same state, also with [`Console::set_exact`].
+    ///
+    /// It has both processors, all memory and the battery's, the registers, latches and times of
+    /// everything, and the cartridge's chip. **It does not have the finished picture and
+    /// the frame's sound.** In the middle of a picture, or when it was interlaced, it has what
+    /// later pictures need, so they are the same as without the state.
+    ///
+    /// It says which console it is from and what the cartridge is like (the map, the sizes of both
+    /// memories, and the chip), and not which game it is. Forge's `pack` adds that.
+    #[must_use]
+    pub fn save_state(&mut self) -> Vec<u8> {
+        self.bus.for_state();
+        let mut io = StateIo::save();
+        self.state(&mut io);
+        io.into_bytes()
+    }
+
+    /// Goes on from a state of the same game. One that cannot be used changes nothing. Until the
+    /// next frame is finished, there is no sound, and the picture is black or, where the state
+    /// has it, the last one.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be used, in words for the player.
+    pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
+        let mut tags = vec![*b"CONS", *b"C816"];
+        tags.extend(self.bus.tags());
+        if forge_state::check(state)? != tags {
+            return Err("this is not a state of this kind of console and cartridge".into());
+        }
+        let mut io = StateIo::load(state.to_vec());
+        // It is loaded into a copy. Only the ROM is moved there and back, as it can be large.
+        let rom = self.bus.cartridge.replace_rom(Vec::new());
+        let mut loaded = self.clone();
+        loaded.bus.cartridge.replace_rom(rom);
+        loaded.state(&mut io);
+        if let Some(why) = io.failed() {
+            let rom = loaded.bus.cartridge.replace_rom(Vec::new());
+            self.bus.cartridge.replace_rom(rom);
+            return Err(why.to_owned());
+        }
+        *self = loaded;
+        Ok(())
+    }
+
+    fn state(&mut self, io: &mut StateIo) {
+        self.kind(io);
+        self.cpu.state(io);
+        self.bus.state(io);
+    }
+
+    /// What a state has to be from.
+    fn kind(&self, io: &mut StateIo) {
+        io.section(*b"CONS", 1, |io, _| {
+            let mut video = self.video;
+            video.state(io);
+            if video != self.video {
+                let name = if video == Video::Ntsc { "an NTSC" } else { "a PAL" };
+                io.fail(format!("this state is from {name} console"));
+            }
+            let cartridge = &self.bus.cartridge;
+            let chip = match cartridge.chip() {
+                None => 0u8,
+                Some(ChipKind::Cx4) => 1,
+                Some(ChipKind::SuperFx) => 2,
+                Some(ChipKind::Sa1) => 3,
+            };
+            let sizes = [cartridge.rom_size(), cartridge.ram_size()];
+            let mut there = (cartridge.map(), sizes, chip);
+            there.state(io);
+            if there != (cartridge.map(), sizes, chip) {
+                io.fail("this state is from another kind of cartridge");
+            }
+        });
+    }
+
     /// For tests and tools: the picture catches up at each access, and is drawn dot by dot. The
     /// result is the same, and it takes much longer.
     pub fn set_exact(&mut self, on: bool) {
@@ -133,3 +214,6 @@ impl Console {
         &self.cpu
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -34,6 +34,8 @@
 //! - [`Cx4::irq`] is the interrupt line. [`Cx4::next_event`] gives a time that is never later than
 //!   when that line next changes by itself, and it has to be asked again after each call of
 //!   [`Cx4::write`], and when that time is reached.
+//! - **Savestates:** [`Cx4`] is forge's `Stateful`. [`Cx4::run_to`] comes before saving, and
+//!   [`Cx4::fits`] says whether one that was loaded can be at that time.
 //!
 //! # What the main processor sees
 //!
@@ -163,6 +165,7 @@
 mod bus;
 mod cpu;
 mod ports;
+mod state;
 pub mod tables;
 pub mod timing;
 

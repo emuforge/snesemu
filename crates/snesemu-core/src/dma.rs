@@ -11,6 +11,8 @@
 //! - **HDMA or refresh in the middle of a DMA** only adds its own clocks.
 //! - The A-bus reads open bus as the last byte on the bus.
 
+use forge_state::state_struct;
+
 use crate::bus::Bus;
 
 /// What HDMA takes besides its channels and bytes.
@@ -46,6 +48,19 @@ struct Channel {
     /// HDMA is at the end of its table in this frame.
     ended: bool,
 }
+state_struct!(Channel {
+    control,
+    b_address,
+    a_address,
+    a_bank,
+    count,
+    indirect_bank,
+    table,
+    lines,
+    unused,
+    send,
+    ended,
+});
 
 impl Channel {
     const POWER_ON: Self = Self {
@@ -86,8 +101,14 @@ pub struct Dma {
     /// HDMAEN.
     pub(crate) hdma: u8,
 }
+state_struct!(Dma { channels, started, delay, hdma });
 
 impl Dma {
+    /// Whether they can be like this: they were loaded.
+    pub(crate) const fn is_sane(&self) -> bool {
+        self.delay <= 1
+    }
+
     /// As it is when the console is turned on.
     #[must_use]
     pub const fn new() -> Self {

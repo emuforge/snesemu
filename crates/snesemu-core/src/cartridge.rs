@@ -20,6 +20,8 @@
 
 use std::fmt;
 
+use forge_state::state_enum;
+
 /// The bits of an address in a page.
 pub(crate) const PAGE_BITS: u32 = 13;
 pub(crate) const PAGES: usize = 1 << (24 - PAGE_BITS);
@@ -74,6 +76,7 @@ pub enum Map {
     /// As HiROM, with more than 4 MB.
     ExHiRom,
 }
+state_enum!(Map { LoRom, HiRom, ExHiRom });
 
 impl Map {
     const ALL: [Self; 3] = [Self::LoRom, Self::HiRom, Self::ExHiRom];
@@ -136,6 +139,7 @@ pub enum Video {
     /// About 50 pictures a second.
     Pal,
 }
+state_enum!(Video { Ntsc, Pal });
 
 /// What a page of the main processor's addresses has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +285,21 @@ impl Cartridge {
     /// How large the ROM is.
     pub(crate) fn rom_size(&self) -> usize {
         self.rom.len()
+    }
+
+    /// Puts another ROM of the same game here, or none for a while, and gives the one that was here.
+    pub(crate) fn replace_rom(&mut self, rom: Vec<u8>) -> Vec<u8> {
+        std::mem::replace(&mut self.rom, rom)
+    }
+
+    /// How large the save memory is, with or without a battery.
+    pub(crate) fn ram_size(&self) -> usize {
+        self.ram.len()
+    }
+
+    /// The save memory, with or without a battery. It is all that can change.
+    pub(crate) fn ram_mut(&mut self) -> &mut [u8] {
+        &mut self.ram
     }
 
     /// Its chip, if it has one.

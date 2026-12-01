@@ -153,13 +153,12 @@ impl Console for Game {
 
     fn set(&mut self, _setting: usize, _value: i32) {}
 
-    // The core has no savestates yet.
     fn save_state(&mut self) -> Vec<u8> {
-        Vec::new()
+        self.console.save_state()
     }
 
-    fn load_state(&mut self, _state: &[u8]) -> Result<(), String> {
-        Err("savestates are not there yet".into())
+    fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
+        self.console.load_state(state)
     }
 
     fn battery(&self) -> Option<&[u8]> {

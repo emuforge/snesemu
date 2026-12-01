@@ -6,7 +6,7 @@ use crate::bus::{Access, Cartridge};
 use crate::tables::DATA_ROM;
 use crate::{Cx4, RAM_SIZE, timing};
 
-const MASK: u32 = 0xFF_FFFF;
+pub(crate) const MASK: u32 = 0xFF_FFFF;
 const SIGN: u32 = 0x80_0000;
 /// P has 15 bits.
 pub(crate) const PAGE: u16 = 0x7FFF;

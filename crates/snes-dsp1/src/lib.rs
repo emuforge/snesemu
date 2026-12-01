@@ -41,11 +41,15 @@
 //! It chooses a [`Wiring`], and asks it whether an address is the chip's. Then it calls
 //! [`Dsp1::read`] and [`Dsp1::write`] with the time in master clocks. The chip uses no ROM or RAM
 //! and never makes an IRQ, so it can be left alone for any time.
+//!
+//! [`Dsp1`] is forge's `Stateful`, for savestates. After loading, [`Dsp1::fits`] says whether it can be
+//! like this at the core's time.
 #![forbid(unsafe_code)]
 
 mod commands;
 mod math;
 mod ports;
+mod state;
 
 pub use commands::{COMMANDS, Command, CommandLog, DATA_ROM_TEST, Support, command};
 pub use ports::{Port, Wiring};
@@ -102,7 +106,7 @@ enum Phase {
 }
 
 /// What happens when the chip is no longer busy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Work {
     /// The master clock at which it is done.
     done: u64,

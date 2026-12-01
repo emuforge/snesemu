@@ -5,7 +5,7 @@ use crate::cpu::PAGE;
 use crate::{Cx4, RAM_SIZE, timing};
 
 /// The bytes in a page.
-const PAGE_BYTES: u32 = 0x200;
+pub(crate) const PAGE_BYTES: u32 = 0x200;
 
 /// What the core lends for a call.
 pub(crate) struct Cartridge<'a> {
@@ -141,7 +141,7 @@ pub enum Work {
 }
 
 /// An access of the program to the cartridge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Access {
     /// The address on the bus, as it was when the access began.
     pub address: u32,
@@ -153,7 +153,7 @@ pub struct Access {
 }
 
 /// That the chip is suspended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Suspension {
     /// The first cycle of it.
     pub since: u64,

@@ -43,6 +43,11 @@ impl Default for Ports {
 }
 
 impl Ports {
+    /// Whether they have only bits that they keep.
+    pub(crate) fn is_sane(&self) -> bool {
+        self.registers.iter().zip(KEPT).all(|(value, kept)| value & !kept == 0)
+    }
+
     fn word(&self, at: usize) -> u16 {
         u16::from_le_bytes([self.registers[at], self.registers[at + 1]])
     }

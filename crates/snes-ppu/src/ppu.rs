@@ -1,12 +1,14 @@
 //! Both chips as one: the registers, the lines, and catching up.
 
+use forge_state::{StateIo, Stateful, state_struct};
+
 use crate::beam::{Beam, Region, WIDTH, pixels_begun};
 use crate::draw::{self, Kept, Previous};
 use crate::exact;
 use crate::memory::{Cgram, Oam, VRAM_WORDS, Vram};
 use crate::mode7;
 use crate::objects::{Lines, ObjectLine, Search};
-use crate::picture::{Buffer, Picture};
+use crate::picture::{Buffer, Picture, Place};
 use crate::registers::{Latches, Registers};
 use crate::scene::Scene;
 
@@ -25,6 +27,9 @@ const FIELD_CLOCK: u16 = 4;
 /// The first line that can be in V-blank, and the line from which all are.
 const VBLANK_LINES: [u16; 2] = [225, 240];
 
+/// The last line of the longest frame.
+const MOST_FRAME_LINES: u16 = 312;
+
 /// A clock after all that happens in a line.
 const END_OF_LINE: u16 = u16::MAX;
 
@@ -41,6 +46,7 @@ struct Counters {
     /// The level of the latch pin, which is bit 7 of WRIO and port 2's I/O line.
     pin: bool,
 }
+state_struct!(Counters { h, v, latched, second_h, second_v, pin });
 
 /// Where a line is in its mosaic blocks.
 ///
@@ -55,6 +61,7 @@ struct MosaicRows {
     /// The height of the block.
     height: u16,
 }
+state_struct!(MosaicRows { row, height });
 
 /// All that a program can find out, or that decides about it later: the chips without the
 /// picture. It is the same with and without a picture.
@@ -84,6 +91,22 @@ pub struct Hardware {
     /// The last value that each chip put on the bus: PPU1's and PPU2's open bus.
     open_bus: [u8; 2],
 }
+state_struct!(Hardware {
+    line,
+    field,
+    field_before,
+    vblank,
+    mosaic,
+    regs,
+    latches,
+    vram,
+    cgram,
+    oam,
+    oam_reload,
+    search,
+    counters,
+    open_bus,
+} skip { region });
 
 /// The picture, and how much of the line is drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +118,40 @@ struct Canvas {
     buffer: Buffer,
 }
 
+/// What is there of a line that is being drawn, for a state.
+#[derive(Default)]
+struct Piece {
+    drawn: u16,
+    previous: Previous,
+    objects: ObjectLine,
+}
+state_struct!(Piece { drawn, previous, objects });
+
 impl Hardware {
+    /// Whether it can be like this: it was loaded. Memory, and what is not here, can have any
+    /// values.
+    fn is_sane(&self) -> bool {
+        let Hardware { line, vblank, mosaic, counters, .. } = self;
+        // V-blank has begun by the later of its two lines, and not before the earlier one.
+        let lines =
+            if *vblank { VBLANK_LINES[0]..=MOST_FRAME_LINES } else { 0..=VBLANK_LINES[1] - 1 };
+        let reload =
+            |&at: &u16| *vblank && (VBLANK_LINES[0]..=VBLANK_LINES[1]).contains(&at) && at <= *line;
+        lines.contains(line)
+            && self.field < 2
+            && self.field_before < 2
+            && (1..=16).contains(&mosaic.height)
+            && mosaic.row < mosaic.height
+            && (mosaic.row < *line || mosaic.row == 0)
+            && self.regs.is_sane()
+            && self.cgram.is_sane()
+            && self.oam.is_sane()
+            && self.oam_reload.iter().all(reload)
+            && self.search.is_sane(!vblank && line + 1 < VBLANK_LINES[1])
+            && counters.h < 0x200
+            && counters.v < 0x200
+    }
+
     /// Copies all fields. A derived `clone_from` would make a new VRAM first.
     fn load(&mut self, other: &Hardware) {
         let Hardware {
@@ -172,7 +228,65 @@ impl PartialEq for Ppu {
 
 impl Eq for Ppu {}
 
+impl Stateful for Ppu {
+    /// It is a section of its own. After it has failed, another state has to be loaded.
+    ///
+    /// **It is the hardware, and what later pictures still need,** so that all of them are as
+    /// without the state. At the end of a frame, that is nothing, as the next picture is drawn
+    /// again. The finished picture is not there, and neither is which region it is, which has to
+    /// be the same:
+    ///
+    /// - In the middle of a picture, what was drawn of it is there. If it was being left out, the
+    ///   rest of it is too.
+    /// - A finished interlaced picture is there, as the next one keeps its other field.
+    ///
+    /// Until the next picture is finished, one that is not there is black. Before the first line,
+    /// [`Ppu::set_picture`] of the one that loads decides whether the frame has a picture.
+    ///
+    /// Saving does not catch up. The same moment only gives the same state after
+    /// [`Ppu::catch_up`].
+    fn state(&mut self, io: &mut StateIo) {
+        io.section(*b"PPU ", 1, |io, _| {
+            self.hardware.state(io);
+            if io.loading() && !self.hardware.is_sane() {
+                io.fail("the PPU has values that it cannot have");
+                return;
+            }
+            self.canvas_state(io);
+        });
+    }
+}
+
 impl Ppu {
+    /// Saves or loads what later pictures still need. The hardware was loaded before this.
+    fn canvas_state(&mut self, io: &mut StateIo) {
+        let shown = self.shown();
+        let mut piece = (self.draws && shown && !io.loading()).then(|| Piece {
+            drawn: self.canvas.drawn as u16,
+            previous: self.canvas.previous,
+            objects: self.canvas.objects.clone(),
+        });
+        piece.state(io);
+        if io.loading() {
+            self.draws = if shown { piece.is_some() } else { self.draws_next };
+            let fits = |piece: &Piece| {
+                shown && usize::from(piece.drawn) <= WIDTH && piece.previous.is_sane()
+            };
+            if !piece.iter().all(fits) {
+                io.fail("a line is drawn that cannot be");
+                return;
+            }
+            let Piece { drawn, previous, objects } = piece.unwrap_or_default();
+            self.canvas.drawn = drawn.into();
+            self.canvas.previous = previous;
+            self.canvas.objects = objects;
+        }
+        let Hardware { line, field, .. } = self.hardware;
+        let drawn = self.canvas.drawn;
+        let place = (self.draws && shown).then(|| Place { line: line - 1, drawn, field });
+        self.canvas.buffer.state(place, io);
+    }
+
     /// A console that was just turned on, at line 0 and clock 0 of field 0.
     ///
     /// fullsnes, "SNES I/O Map" has some registers' values, and forced blank is on. The
@@ -220,8 +334,11 @@ impl Ppu {
     }
 
     /// The reset button: line 0 and field 0 (fullsnes, "SNES Timing H/V Events"), with
-    /// forced blank on and SETINI 0 (fullsnes, "SNES I/O Map"). Everything else stays.
+    /// forced blank on and SETINI 0 (fullsnes, "SNES I/O Map"). Everything else stays. Call
+    /// [`catch_up`](Self::catch_up) first. The picture is not finished, but for the line that
+    /// is being drawn, so that an interlaced one later never has half of a line.
     pub fn reset(&mut self) {
+        self.draw(END_OF_LINE);
         let hardware = &mut self.hardware;
         hardware.regs.inidisp |= 0x80;
         hardware.regs.setini = 0;
@@ -312,6 +429,16 @@ impl Ppu {
     /// Whether the picture is interlaced, as SETINI is now.
     pub fn interlace(&self) -> bool {
         self.hardware.regs.interlace()
+    }
+
+    /// The line that the PPU has caught up to.
+    pub fn line(&self) -> u16 {
+        self.hardware.line
+    }
+
+    /// Whether it has caught up to V-blank.
+    pub fn in_vblank(&self) -> bool {
+        self.hardware.vblank
     }
 
     /// The field, 0 or 1. It changes with each frame.

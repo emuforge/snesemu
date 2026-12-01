@@ -513,6 +513,21 @@ fn a_reset_starts_a_new_frame_and_keeps_main_memory() {
 }
 
 #[test]
+fn a_reset_comes_after_what_the_picture_chips_had_still_to_do() {
+    // All 128 objects are in the first lines, which is too many.
+    let mut bus = bus();
+    set(&mut bus, 0x2100, 0x0F);
+    when(&mut bus, 10 * LINE, |_| false);
+    let mut other = bus.clone();
+    assert_eq!(other.load(0x213E) & 0x40, 0x40);
+    for bus in [&mut bus, &mut other] {
+        bus.reset();
+        assert_eq!(bus.load(0x213E) & 0x40, 0x40);
+    }
+    assert_eq!(bus.ppu.hardware(), other.ppu.hardware());
+}
+
+#[test]
 fn the_counters_can_be_latched_after_a_reset_whatever_wrio_had() {
     let mut bus = bus();
     set(&mut bus, 0x4201, 0x00);
@@ -578,6 +593,24 @@ fn a_chips_interrupt_comes_by_itself_and_timeup_shows_it_without_clearing_it() {
     bus.store(0x7F51, 0x01);
     assert!(!bus.interrupts().irq);
     assert_eq!(bus.load(0x4211) & 0x80, 0);
+}
+
+#[test]
+fn only_the_chip_gives_the_ram_that_it_can_still_have_to_write_to() {
+    // A GSU-1 has no difference between banks $70 and $F0.
+    for (kind, mask, banks) in [(0x15, 0x7F, 0x70..=0x71), (0x35, 0xFF, 0x40..=0x4F)] {
+        let file = rom(0x10_0000, Map::LoRom, kind, 5);
+        let mut bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0);
+        assert!(bus.places.iter().all(|place| !matches!(place, Place::Ram(_))));
+        stop_time(&mut bus);
+        set(&mut bus, 0x2226, 0x80);
+        for bank in 0x40..=0xFF {
+            bus.cartridge.ram_mut()[5] = 0x11;
+            bus.store(bank << 16 | 5, 0x22);
+            let written = bus.cartridge.ram_mut()[5] == 0x22;
+            assert_eq!(written, banks.contains(&(bank & mask)), "{kind:02X} {bank:02X}");
+        }
+    }
 }
 
 #[test]

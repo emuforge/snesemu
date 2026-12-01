@@ -1,5 +1,5 @@
-//! Random machines: the same in any pieces, with and without passing waits, and after copies. And
-//! what [`Sa1::next_event`] gives is never too late.
+//! Random machines: the same in any pieces, with and without passing waits, and after copies and
+//! savestates. And what [`Sa1::next_event`] gives is never too late.
 
 use super::*;
 
@@ -138,6 +138,11 @@ fn instruction(random: &mut Random, code: &mut Vec<u8>) {
 
 /// A machine that can do anything. Its SA-1 is let go at clock 8.
 fn machine(random: &mut Random) -> Machine {
+    let region = random.pick(&[Region::Ntsc, Region::Pal]);
+    machine_of(region, random)
+}
+
+fn machine_of(region: Region, random: &mut Random) -> Machine {
     let rom_size = random.pick(&[0x8000, 0xFFFF, 0x1_0000, 0x1_8000, 0x10_0000, 0x18_0001]);
     let ram_size = random.pick(&[0, 1, 0x7FF, 0x2000, 0x3001, 0x2_0000, 0x4_0000]);
     let mut rom = Vec::new();
@@ -151,7 +156,6 @@ fn machine(random: &mut Random) -> Machine {
     }
     rom.resize(rom_size, 0x1A);
     let ram = (0..ram_size).map(|_| random.byte()).collect();
-    let region = random.pick(&[Region::Ntsc, Region::Pal]);
     let mut machine = Machine { chip: Sa1::new(region), rom, ram };
     let i_ram: Vec<_> = (0..0x800).map(|_| random.byte()).collect();
     assert!(machine.chip.load_i_ram(&i_ram));
@@ -372,4 +376,117 @@ fn random_bytes_everywhere_never_panic_or_hang() {
             machine.access(Access::Write(0x2200, value & 0x9F), clock);
         }
     }
+}
+
+fn save(chip: &mut Sa1) -> Vec<u8> {
+    let mut io = StateIo::save();
+    chip.state(&mut io);
+    io.into_bytes()
+}
+
+fn load(chip: &mut Sa1, state: &[u8]) -> Result<(), String> {
+    let mut io = StateIo::load(state.to_vec());
+    chip.state(&mut io);
+    io.failed().map_or(Ok(()), |why| Err(why.to_owned()))
+}
+
+#[test]
+fn a_loaded_chip_goes_on_as_the_one_that_was_saved() {
+    let mut seen = Seen::default();
+    for seed in 0..600 {
+        let mut random = Random::new(seed + 50_000);
+        // The region is not in a state.
+        let region = random.pick(&[Region::Ntsc, Region::Pal]);
+        let mut plain = machine_of(region, &mut random);
+        // It has the state of something else.
+        let mut other = machine_of(region, &mut random);
+        other.run(3000);
+        let accesses = accesses(&mut random, 60);
+        let mut loaded: Option<[Machine; 2]> = None;
+        for &(clock, access) in &accesses {
+            // At any time between two accesses, if there is one.
+            let at = clock.saturating_sub(random.below(8)).max(plain.chip.time());
+            if random.below(3) == 0 {
+                plain.run(at);
+                if let Some(machines) = &mut loaded {
+                    for machine in machines {
+                        machine.run(at);
+                        assert!(*machine == plain, "{seed} {at}");
+                    }
+                }
+                seen.look(&plain.chip);
+                let state = save(&mut plain.chip);
+                loaded = Some([Sa1::new(region), other.chip.clone()].map(|mut chip| {
+                    load(&mut chip, &state).unwrap();
+                    Machine { chip, ..plain.clone() }
+                }));
+            }
+            let value = plain.access(access, clock);
+            for machine in loaded.iter_mut().flatten() {
+                assert_eq!(machine.access(access, clock), value, "{seed} {clock} {access:?}");
+                assert_eq!(machine.chip.next_event(), plain.chip.next_event());
+                assert!(*machine == plain, "{seed} {clock} {access:?}");
+            }
+        }
+        for machine in loaded.iter_mut().flatten() {
+            machine.run(1_000_000);
+            plain.run(1_000_000);
+            assert!(*machine == plain, "{seed}");
+        }
+    }
+    println!("{seen:?}");
+    let Seen { ahead, held_memory_or_register: held, dma, first_tile, tiles, waits, .. } = seen;
+    for count in [ahead, held, dma, first_tile, tiles, waits, seen.stopped, seen.irqs] {
+        assert!(count >= 20, "a state was not tested enough: {seen:?}");
+    }
+}
+
+#[test]
+fn a_damaged_state_is_refused_or_runs_soon() {
+    let (mut refused, mut not_now, mut ran) = (0, 0, 0);
+    for seed in 0..40 {
+        let mut random = Random::new(seed + 60_000);
+        let mut machine = machine(&mut random);
+        machine.run(30_000_000);
+        for (clock, access) in accesses(&mut random, 30) {
+            machine.access(access, 30_000_000 + clock);
+        }
+        let now = machine.chip.time();
+        let state = save(&mut machine.chip);
+        let mut other = machine.clone();
+        // I-RAM can have any values.
+        let places = (0..state.len()).filter(|&at| !(250..0x850).contains(&at) || at % 97 == 0);
+        for at in places {
+            assert!(load(&mut other.chip, &state[..at]).is_err(), "{at}");
+            for value in [0, 1, 0x20, 0x7F, 0x80, 0xFF, random.byte()] {
+                let mut damaged = state.clone();
+                damaged[at] = value;
+                if load(&mut other.chip, &damaged).is_err() {
+                    refused += 1;
+                } else if other.chip.time() != now {
+                    not_now += 1;
+                } else {
+                    ran += 1;
+                    let _ = other.chip.next_event();
+                    other.run(now + 2000);
+                    for access in [access(&mut random), Access::Write(0x2200, 0)] {
+                        other.access(access, now + 2000);
+                    }
+                    other.run(now + 5000);
+                    assert!(other.chip.processor_time() < now + 5000 + LONGEST_STEP);
+                }
+            }
+        }
+    }
+    println!("{refused} {not_now} {ran}");
+    assert!(refused > 1000 && not_now > 10 && ran > 1000, "{refused}, {not_now} and {ran}");
+}
+
+/// When this fails, what is in a state changed: give its section a new version, and still read
+/// the one before.
+#[test]
+fn the_layout_of_a_state_is_the_one_of_its_version() {
+    let mut io = StateIo::probe();
+    Sa1::new(Region::Ntsc).state(&mut io);
+    assert_eq!(io.shape_hash(), 6798194276890793231);
 }

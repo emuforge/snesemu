@@ -6,6 +6,8 @@
 //! both use I-RAM. Neither says how long a wait is, and fullsnes calls the chip's timing
 //! missing ("XXX").
 
+use forge_state::state_struct;
+
 /// The clocks of one cycle.
 pub(crate) const CYCLE: u64 = 2;
 
@@ -35,6 +37,7 @@ pub struct Uses {
     /// I-RAM.
     pub i_ram: bool,
 }
+state_struct!(Uses { rom, bw_ram, i_ram });
 
 /// How many clocks an access to each kind of memory takes now. Registers, addresses that have
 /// nothing, and internal cycles always take one cycle.

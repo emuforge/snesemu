@@ -16,6 +16,8 @@
 //! - The start at 0 itself is no interrupt, and neither is a register that is changed to
 //!   what the counters have. A change of the mode starts them at 0 again.
 
+use forge_state::state_struct;
+
 use crate::{NEVER, Region};
 
 /// The clocks of one count.
@@ -44,8 +46,19 @@ pub(crate) struct Timer {
     /// What a read of $2302 latched.
     latched: [u16; 2],
 }
+// `at` follows from the others and the time: `Timer::loaded`.
+state_struct!(Timer { control, h, v, start, latched } skip { lines, at });
 
 impl Timer {
+    /// Finds what is not in a state, at the time of the state, and says whether the rest can be.
+    pub(crate) fn loaded(&mut self, now: u64) -> bool {
+        let sane = self.h < 0x200 && self.v < 0x200 && self.start <= now;
+        if sane {
+            self.find(now);
+        }
+        sane
+    }
+
     pub(crate) fn new(region: Region) -> Self {
         let lines = match region {
             Region::Ntsc => 262,

@@ -5,6 +5,7 @@
 //! give an interrupt. It borrows the cartridge's ROM and RAM for that time. A game without a chip
 //! has no address or time for one.
 
+use forge_state::{StateIo, Stateful};
 use snes_cx4::{Cx4, Rate};
 use snes_gsu::{Gsu, Model, Place, mirror, vector};
 use snes_sa1::Sa1;
@@ -15,7 +16,7 @@ use crate::cartridge::{ChipKind, Video};
 /// it is, so this is a guess. Only the GSU-2 reaches more.
 const GSU_1_ROM: usize = 0x10_0000;
 
-/// A cartridge's chip.
+/// A cartridge's chip. Its state is the crate's own section.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Chip {
     Cx4(Box<Cx4>),
@@ -23,7 +24,37 @@ pub(crate) enum Chip {
     Sa1(Box<Sa1>),
 }
 
+impl Stateful for Chip {
+    /// Which chip it is, and what it was made with, has to be the same.
+    fn state(&mut self, io: &mut StateIo) {
+        match self {
+            Self::Cx4(chip) => chip.state(io),
+            Self::SuperFx(gsu, _) => gsu.state(io),
+            Self::Sa1(sa1) => sa1.state(io),
+        }
+    }
+}
+
 impl Chip {
+    /// The tag of its section in a state.
+    pub(crate) const fn tag(&self) -> [u8; 4] {
+        match self {
+            Self::Cx4(_) => *b"CX4 ",
+            Self::SuperFx(..) => *b"GSU ",
+            Self::Sa1(_) => *b"SA1 ",
+        }
+    }
+
+    /// Whether a chip that was loaded can be like this, after it ran up to a time. Others could have
+    /// to run for any time at once.
+    pub(crate) fn fits(&self, clock: u64) -> bool {
+        match self {
+            Self::Cx4(chip) => chip.fits(clock),
+            Self::SuperFx(gsu, _) => gsu.fits(clock),
+            Self::Sa1(sa1) => sa1.time() == clock,
+        }
+    }
+
     /// The chip as it is turned on, at master clock 0.
     pub(crate) fn new(kind: ChipKind, video: Video, rom_size: usize) -> Self {
         match kind {
@@ -42,8 +73,8 @@ impl Chip {
         }
     }
 
-    /// Whether it answers at an address. Otherwise, the cartridge's map says what is there. What it
-    /// says is the same for all of a page of 8 KB.
+    /// Whether it answers at an address. Otherwise, the cartridge's map says what is there, but for
+    /// its RAM, which only the chip gives. What it says is the same for all of a page of 8 KB.
     pub(crate) fn answers(&self, address: u32) -> bool {
         let (bank, low) = (address >> 16, address & 0xFFFF);
         match self {

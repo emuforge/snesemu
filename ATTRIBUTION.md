@@ -1,7 +1,8 @@
 # Attribution
 
-**snesemu is our own implementation, written from public documentation and tests,** and not a port. It
-is MPL-2.0 (`COPYING`). It is not called a clean room: AI agents wrote it with a person, and what
+**snesemu is our own implementation, written from public documentation and tests,** and not a port of
+an emulator. **One small part is ported,** and named below. snesemu is MPL-2.0 (`COPYING`). It is not called a clean
+room: AI agents wrote it with a person, and what
 they learned in their training cannot be ruled out. The way it is made is in
 [the harness](https://github.com/emuforge/harness/blob/main/guides/from-scratch.md).
 
@@ -14,6 +15,15 @@ problems here, and not to them.
 - The console maker's manuals and development kits, which are confidential.
 - The sound processor's boot ROM, the programs and data in cartridges' chips, and
   disassemblies of any of them.
+
+## What is ported
+
+**The SPC7110's decompression in mode 0, and the arithmetic coder with its table, which all three modes
+use** (`crates/snes-spc7110/src/mode0.rs`), are a port of **neviksti's** `DecompTest.c`, which he linked on 2008-07-11 in <https://forums.nesdev.org/viewtopic.php?t=4106>. On
+2008-07-14 he wrote there of his decompressor: "Do with it as you please." His words in full, the file that was
+used and what came from it are in `crates/snes-spc7110/ATTRIBUTION.md`. It builds on the work of **Andreas
+Naive** and others in that thread. His later files, for modes 1 and 2, were not used. The rest
+of these two modes is our own, from fullsnes' description.
 
 ## Documentation
 
@@ -32,6 +42,11 @@ each module name what each rule rests on, and where documents differ. The ones t
 - **Kris Bleakley's "SPC700 Commands",** for the sound processor's cycles.
 - **For the Cx4:** Overload and Segher's "Capcom CX4", and ikari_01's notes and measurements,
   <https://forums.nesdev.org/viewtopic.php?t=14647>.
+- **For the S-DD1: Andreas Naive's** description of its algorithm, with its tables, which he worked out from
+  the chip, <https://wiki.superfamicom.org/s-dd1>. He credits Dark Force, The Dumper and Dejap. And what **Near**
+  and **AWJ** measured and concluded about its memory map and its DMA, in the SNESdev forums.
+- **For the SPC7110:** <https://wiki.superfamicom.org/spc7110> by **Dark Force, The Dumper and kammedo**. **Charles
+  MacDonald** looked at its memory map on a console. For its clock, **Epson's** data sheet of the RTC-4513.
 - **For brightness and mosaic:** undisbeliever's and SnesLab's pages on them.
 
 **What games do** is a source too, from outside: where they go back into the sound boot program

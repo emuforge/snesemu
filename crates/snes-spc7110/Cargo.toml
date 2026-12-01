@@ -1,0 +1,16 @@
+[package]
+name = "snes-spc7110"
+description = "The SPC7110, which decompresses data in cartridges."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-state.workspace = true

@@ -1,10 +1,11 @@
-//! Running in any pieces is the same as step by step, and the time of the next event is never too late,
-//! with random programs, states and accesses.
+//! Running in any pieces is the same as step by step, loaded states go on as what was saved, and the
+//! time of the next event is never too late, with random programs, states and accesses.
 
 mod common;
 
 use common::{BASE, Random, Rig};
-use snes_cx4::Work;
+use forge_state::{StateIo, Stateful};
+use snes_cx4::{Cx4, Rate, Work};
 
 /// A random instruction: half of the time any, and else one that does more to the cache, the
 /// cartridge and the time.
@@ -241,4 +242,139 @@ fn a_quiet_chip_does_nothing_for_any_time() {
     let before = rig.chip.clone();
     rig.wait(1 << 50);
     assert_eq!(rig.chip, before);
+}
+
+fn save(chip: &mut Cx4) -> Vec<u8> {
+    let mut io = StateIo::save();
+    chip.state(&mut io);
+    io.into_bytes()
+}
+
+fn load(chip: &mut Cx4, state: &[u8]) -> Result<(), String> {
+    let mut io = StateIo::load(state.to_vec());
+    chip.state(&mut io);
+    io.failed().map_or(Ok(()), |why| Err(why.to_owned()))
+}
+
+/// A number for each kind of work, and more for an access and being suspended.
+fn kind(chip: &Cx4) -> usize {
+    let work = match chip.work {
+        Work::Idle => 0,
+        Work::Run => 1,
+        Work::Load { .. } => 2,
+        Work::Dma { .. } => 3,
+        Work::Stuck => 4,
+    };
+    work + 5 * usize::from(chip.suspension.is_some()) + 10 * usize::from(chip.access.is_some())
+}
+
+#[test]
+fn a_loaded_chip_fits_its_time_and_goes_on_as_the_one_that_was_saved() {
+    let mut random = Random(0x1111_2222_3333);
+    let mut seen = [0; 20];
+    for round in 0..300 {
+        let mut rig = random_rig(&mut random);
+        rig.chip.rate = if round % 2 == 0 { Rate::NTSC } else { Rate::PAL };
+        // It has the state of something else.
+        let mut other = random_rig(&mut random);
+        (0..5).flat_map(|_| uses(&mut random)).collect::<Vec<_>>().iter().for_each(|used| {
+            used.apply(&mut other);
+        });
+        for _ in 0..30 {
+            for used in uses(&mut random) {
+                rig.wait(used.wait);
+                used.apply(&mut rig);
+            }
+            // Some are saved in the middle of what that started, and some at once.
+            let wait = random.below(400) * random.below(2);
+            rig.wait(wait);
+            seen[kind(&rig.chip)] += 1;
+            let state = save(&mut rig.chip);
+            let mut new = Cx4::new(rig.chip.rate);
+            let mut old = other.chip.clone();
+            old.rate = rig.chip.rate;
+            let mut plain = rig.clone();
+            let mut rigs = [&mut new, &mut old].map(|chip| {
+                load(chip, &state).unwrap();
+                assert!(chip.fits(rig.clock), "{round}: {chip:?} at {}", rig.clock);
+                Rig { chip: chip.clone(), ..rig.clone() }
+            });
+            for used in uses(&mut random) {
+                for rig in rigs.iter_mut().chain([&mut plain]) {
+                    rig.wait(used.wait / 8);
+                }
+                let read = used.apply(&mut plain);
+                for rig in &mut rigs {
+                    assert_eq!(used.apply(rig), read);
+                    assert!(*rig == plain, "{round}: {used:X?}");
+                }
+            }
+            other = rigs[1].clone();
+        }
+    }
+    // All of them, where most accesses are while the program runs.
+    assert!((0..10).chain([11, 16]).all(|kind| seen[kind] > 5), "{seen:?}");
+}
+
+#[test]
+fn a_damaged_state_is_refused_or_runs_soon() {
+    let mut random = Random(0x7777_1234_0005);
+    let (mut refused, mut not_now, mut ran) = (0, 0, 0);
+    for _ in 0..24 {
+        let mut rig = random_rig(&mut random);
+        rig.clock = 50_000_000;
+        rig.wait(0);
+        for used in (0..3).flat_map(|_| uses(&mut random)).collect::<Vec<_>>() {
+            rig.wait(used.wait % 500);
+            used.apply(&mut rig);
+        }
+        let state = save(&mut rig.chip);
+        let mut other = rig.clone();
+        // The RAM and the cache can have any values.
+        let places = (0..state.len()).filter(|&at| !(250..0xFF0).contains(&at) || at % 97 == 0);
+        for at in places {
+            assert!(load(&mut other.chip, &state[..at]).is_err(), "{at}");
+            for value in [0, 1, 4, 0x7F, 0x80, 0xFF, random.next() as u8] {
+                let mut damaged = state.clone();
+                damaged[at] = value;
+                if load(&mut other.chip, &damaged).is_err() {
+                    refused += 1;
+                } else if !other.chip.fits(rig.clock) {
+                    not_now += 1;
+                } else {
+                    ran += 1;
+                    other.clock = rig.clock;
+                    let (before, late) = (other.chip.now, other.chip.rate.cycle(rig.clock));
+                    assert!(
+                        before >= late || !matches!(other.chip.work, Work::Run) || {
+                            let suspension = other.chip.suspension.unwrap();
+                            before >= suspension.since
+                        }
+                    );
+                    let _ = other.chip.next_event();
+                    other.wait(3000);
+                    other.write(0x7F5D, 0);
+                    other.wait(3000);
+                    let _ = other.chip.next_event();
+                }
+            }
+        }
+    }
+    assert!(refused > 1000 && not_now > 100 && ran > 1000, "{refused}, {not_now} and {ran}");
+}
+
+/// When this fails, what is in a state changed: give its section a new version, and still read
+/// the one before.
+#[test]
+fn the_layout_of_a_state_is_the_one_of_its_version() {
+    let mut io = StateIo::probe();
+    Cx4::new(Rate::NTSC).state(&mut io);
+    let first = io.shape_hash();
+    let mut io = StateIo::probe();
+    let mut rig = Rig::new();
+    rig.write(0x7F48, 0);
+    rig.write(0x7F55, 0);
+    rig.chip.state(&mut io);
+    assert_eq!(io.shape_hash(), first, "what the chip does makes no difference");
+    assert_eq!(first, 11754233084272306148);
 }

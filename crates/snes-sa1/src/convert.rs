@@ -32,6 +32,8 @@
 //! For both, the lower bits of the buffer's address, which have to be 0, are ignored. The reserved
 //! number of colours is as 2 bits, and reserved widths are as 32 tiles.
 
+use forge_state::state_struct;
+
 use crate::NEVER;
 use crate::chip::Chip;
 use crate::dma::Dma;
@@ -41,6 +43,10 @@ use crate::timing::DMA_SLOW;
 
 /// The fewest clocks that the first tile takes: the one with 2 bits for each dot.
 pub(crate) const FIRST_TILE: u64 = 16 * DMA_SLOW;
+/// The most, with 8 bits.
+const LONGEST: u64 = 64 * DMA_SLOW;
+/// There are as many tiles with 2 bits.
+const MOST_TILES: u32 = 0x4_0000 / 16;
 
 /// How tiles are made: CDMA and DDA.
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +77,7 @@ impl Format {
 }
 
 /// A conversion of type 1.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Conversion {
     /// The number of the first tile.
     first: u32,
@@ -80,8 +86,16 @@ pub(crate) struct Conversion {
     /// When the first one is ready, until it is.
     pub ready: u64,
 }
+state_struct!(Conversion { first, last, ready });
 
 impl Conversion {
+    /// Whether it can be like this at a time: it was loaded.
+    pub(crate) fn is_sane(&self, now: u64) -> bool {
+        self.first < MOST_TILES
+            && self.last.is_none_or(|last| last < MOST_TILES)
+            && (self.ready == NEVER || (now + 1..=now + LONGEST).contains(&self.ready))
+    }
+
     pub(crate) fn new(dma: &Dma, clock: u64) -> Self {
         let size = Format::new(dma).size();
         let first = (dma.source() & 0x3_FFFF) / size;
@@ -97,8 +111,14 @@ pub(crate) struct Rows {
     /// The next of the buffer's 16 rows.
     next: u32,
 }
+state_struct!(Rows { dots, next });
 
 impl Rows {
+    /// Whether they can be like this: they were loaded.
+    pub(crate) fn is_sane(&self) -> bool {
+        self.next < 16
+    }
+
     pub(crate) const POWER_ON: Self = Self { dots: [0; 16], next: 0 };
 
     /// Goes back to the first row.

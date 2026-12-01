@@ -60,6 +60,7 @@
 mod address;
 mod alu;
 mod execute;
+mod state;
 
 /// The interrupt inputs, as [`Bus::interrupts`] gives them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -186,7 +187,7 @@ pub enum Next {
 ///
 /// Some bits are fixed by others: in emulation mode, M and X are set and the high byte of S
 /// is 1. While X is set, the high bytes of X and Y are 0. Every step keeps this so. After
-/// a change from outside, [`Cpu::settle`] does.
+/// a change from outside, [`Cpu::settle`] does. Loading a state refuses any other values.
 // The order is for speed, and so it is fixed. Nearly every instruction writes `next` as one
 // byte, and many write `p`. When either shared four aligned bytes with `pbr`, the compiler
 // read all four at once to get `pbr`, right after that write. The examples' mixed program

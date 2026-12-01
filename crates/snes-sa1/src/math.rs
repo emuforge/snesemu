@@ -16,8 +16,12 @@
 //! - Mode 3 is the same as mode 2, as bit 1 is the sum's.
 //! - Bits 32 to 39 are 0 after a multiplication or a division. The other bits of $230B are 0.
 
+use forge_state::state_struct;
+
 use crate::timing::CYCLE;
 
+/// The most clocks that an operation takes.
+const LONGEST: u64 = 6 * CYCLE;
 /// The sum's bits.
 const SUM: u64 = 0xFF_FFFF_FFFF;
 
@@ -27,6 +31,7 @@ struct Answer {
     bits: u64,
     overflow: bool,
 }
+state_struct!(Answer { bits, overflow });
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Math {
@@ -40,12 +45,18 @@ pub(crate) struct Math {
     answer: Answer,
     done: u64,
 }
+state_struct!(Math { mode, a, b, before, answer, done });
 
 impl Math {
     pub(crate) const POWER_ON: Self = {
         let answer = Answer { bits: 0, overflow: false };
         Self { mode: 0, a: 0, b: 0, before: answer, answer, done: 0 }
     };
+
+    /// Whether it can be like this at a time: it was loaded.
+    pub(crate) fn is_sane(&self, now: u64) -> bool {
+        self.before.bits <= SUM && self.answer.bits <= SUM && self.done <= now + LONGEST
+    }
 
     /// The console's reset. Only MCNT has a documented value, and the rest stays.
     pub(crate) fn reset(&mut self) {

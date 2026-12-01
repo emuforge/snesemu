@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use forge_state::{StateIo, Stateful, state_enum};
+
 use crate::beam::WIDTH;
 
 /// Pixels in a row of the buffer, which is also the width of a high resolution picture.
@@ -30,14 +32,50 @@ pub struct Picture<'a> {
 }
 
 /// How a row of the buffer is kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Row {
     /// 256 pixels.
+    #[default]
     Low,
     /// 256 pixels, each twice.
     Doubled,
     /// 512 pixels.
     High,
+}
+state_enum!(Row { Low, Doubled, High });
+
+impl Row {
+    /// How many values `pixels` of the 256 have.
+    fn values(self, pixels: usize) -> usize {
+        if self == Row::Low { pixels } else { pixels * 2 }
+    }
+}
+
+/// How far the picture that is being drawn has come.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    /// The line, which counts from 0. All lines before it are drawn.
+    pub line: u16,
+    /// How many of its pixels are drawn.
+    pub drawn: usize,
+    /// The field.
+    pub field: u16,
+}
+
+/// The parts of a [`Buffer`] that later pictures still need, for a state.
+#[derive(Debug, Default)]
+struct Needed {
+    rows: Vec<Row>,
+    /// Their pixels, one after the other, as little-endian words.
+    pixels: Vec<u8>,
+}
+
+impl Stateful for Needed {
+    fn state(&mut self, io: &mut StateIo) {
+        let Needed { rows, pixels } = self;
+        rows.state(io);
+        io.blob(pixels);
+    }
 }
 
 /// The buffer that lines are drawn into.
@@ -71,6 +109,95 @@ impl Buffer {
         *shape = other.shape;
     }
 
+    /// Saves or loads what later pictures still need. `place` is how far the one that is being
+    /// drawn has come, if there is one. That is what is already drawn of it. If the last finished
+    /// picture was interlaced, it is also all of that one, as the next picture can keep its
+    /// other field. Otherwise it is nothing. After a load, what is not there is black, and the
+    /// last picture is also black if it is not there.
+    pub fn state(&mut self, place: Option<Place>, io: &mut StateIo) {
+        // Whether it was interlaced, had high resolution, and had 239 lines.
+        let (width, height, interlaced) = self.shape;
+        let mut shape = [interlaced, interlaced && width == STRIDE, interlaced && height == ROWS];
+        shape.state(io);
+        let mut interlaces = place.is_some() && self.interlaced;
+        interlaces.state(io);
+        if io.loading() {
+            self.pixels.fill(0);
+            self.rows.fill(Row::Low);
+            self.interlaced = interlaces;
+            self.shape = match shape {
+                [false, ..] => (WIDTH, 224, false),
+                [true, wide, tall] => {
+                    (if wide { STRIDE } else { WIDTH }, if tall { ROWS } else { 2 * 224 }, true)
+                }
+            };
+        }
+        let mut needed = Needed::default();
+        if !io.loading() {
+            self.save(place, &mut needed);
+        }
+        needed.state(io);
+        if io.loading() && self.load_needed(place, &needed).is_none() {
+            io.fail("the picture has parts that do not fit");
+        }
+    }
+
+    /// How many pixels of a row are needed, of 256.
+    fn needed(&self, row: usize, place: Option<Place>) -> usize {
+        if let Some(Place { line, drawn, field }) = place {
+            let fields = if self.interlaced { 2 } else { 1 };
+            let current = self.row(line, field);
+            if row == current && drawn > 0 {
+                return drawn;
+            }
+            if row < current && (current - row).is_multiple_of(fields) {
+                return WIDTH;
+            }
+        }
+        let (_, height, interlaced) = self.shape;
+        if interlaced && row < height { WIDTH } else { 0 }
+    }
+
+    fn save(&self, place: Option<Place>, needed: &mut Needed) {
+        for (row, kind) in self.rows.iter().enumerate() {
+            let pixels = self.needed(row, place);
+            if pixels != 0 {
+                needed.rows.push(*kind);
+                let pixels = &self.pixels[row * STRIDE..][..kind.values(pixels)];
+                needed.pixels.extend(pixels.iter().flat_map(|pixel| pixel.to_le_bytes()));
+            }
+        }
+    }
+
+    /// Returns nothing if it does not fit. Then only a part of it is there.
+    fn load_needed(&mut self, place: Option<Place>, needed: &Needed) -> Option<()> {
+        let mut rows = needed.rows.iter();
+        let mut left = &needed.pixels[..];
+        for row in 0..ROWS {
+            let pixels = self.needed(row, place);
+            if pixels != 0 {
+                let kind = *rows.next()?;
+                self.rows[row] = kind;
+                let values = kind.values(pixels);
+                let (bytes, others) = left.split_at_checked(values * 2)?;
+                left = others;
+                let there = &mut self.pixels[row * STRIDE..][..values];
+                for (pixel, &word) in there.iter_mut().zip(bytes.as_chunks().0) {
+                    *pixel = u16::from_le_bytes(word);
+                }
+                if there.iter().any(|&colour| colour >= 0x8000) {
+                    return None;
+                }
+            }
+        }
+        (rows.next().is_none() && left.is_empty()).then_some(())
+    }
+
+    /// The row that a line is drawn into.
+    fn row(&self, line: u16, field: u16) -> usize {
+        usize::from(if self.interlaced { line * 2 + field } else { line })
+    }
+
     /// Starts a picture. It keeps its rows until they are drawn again, so that an
     /// interlaced one still has the other field's.
     pub fn begin(&mut self, interlaced: bool) {
@@ -88,7 +215,7 @@ impl Buffer {
         colours: &[u16],
         hires: bool,
     ) {
-        let row = usize::from(if self.interlaced { line * 2 + field } else { line });
+        let row = self.row(line, field);
         let kind = &mut self.rows[row];
         let pixels = &mut self.pixels[row * STRIDE..][..STRIDE];
         if place.start == 0 {

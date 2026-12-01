@@ -1,6 +1,7 @@
 //! What several tests use. Not all of them use all of it.
 #![allow(dead_code)]
 
+use forge_state::{StateIo, Stateful};
 use snes_ppu::{Beam, Ppu, Region};
 
 /// Numbers that look random, and are the same each time (xorshift).
@@ -171,4 +172,18 @@ impl Shown {
     pub fn at(&self, x: usize, y: usize) -> u16 {
         self.rows[y][x]
     }
+}
+
+/// Saves a state. It does not catch up.
+pub fn save(ppu: &mut Ppu) -> Vec<u8> {
+    let mut io = StateIo::save();
+    ppu.state(&mut io);
+    io.into_bytes()
+}
+
+/// Loads a state, or says why it cannot be used.
+pub fn load(ppu: &mut Ppu, state: &[u8]) -> Result<(), String> {
+    let mut io = StateIo::load(state.to_vec());
+    ppu.state(&mut io);
+    io.failed().map_or(Ok(()), |why| Err(why.to_owned()))
 }

@@ -12,6 +12,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+forge-state.workspace = true
+
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true

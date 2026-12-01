@@ -11,7 +11,7 @@
 //! - **Pauses** stop the processor between two cycles: refresh, HDMA and DMA.
 //!
 //! The picture and the sound side catch up only when their registers are used, and at the end of a
-//! frame.
+//! frame. [`state`] has what that means for savestates.
 //!
 //! The documents are the Super Famicom Development Wiki's "Timing", "Memory Mapping", "Registers" and
 //! "Open Bus" (anomie's documents, <https://wiki.superfamicom.org/timing>), the SNESdev Wiki's
@@ -27,6 +27,8 @@
 //! - $4218 to $421F all change at the end of the automatic reading, and turning it on or off while
 //!   it runs does nothing.
 //! - Main memory has one value everywhere when the console is turned on.
+
+mod state;
 
 use snes_65816::Interrupts;
 use snes_ppu::{Beam, Ppu, Region};
@@ -220,8 +222,8 @@ impl Bus {
 
     /// The reset button. The console starts again at line 0, and memory stays as it is.
     pub(crate) fn reset(&mut self) {
-        self.sync();
-        self.run_chip();
+        // All parts are reset at the same time.
+        self.catch_up();
         if let Some(chip) = &mut self.chip {
             chip.reset(self.clock);
         }
@@ -259,6 +261,9 @@ impl Bus {
                 _ if self.chip.as_ref().is_some_and(|chip| chip.answers(address)) => Place::Chip,
                 _ => match self.cartridge.page(address) {
                     Page::Rom(start) => Place::Rom(start),
+                    // A chip that uses it can be behind. So only the chip gives it, where its
+                    // documents have it, after catching up.
+                    Page::Ram(_) if self.chip.is_some() => Place::Open,
                     Page::Ram(start) => Place::Ram(start),
                     Page::Nothing => Place::Open,
                 },
@@ -426,12 +431,13 @@ impl Bus {
         self.find_irq(start);
     }
 
-    /// Finishes what a front end uses of a frame: its picture and sound.
-    pub(crate) fn finish_frame(&mut self) {
+    /// Brings all parts up to now. Nothing that follows depends on it. At the end of a frame, it
+    /// finishes what a front end uses: the picture, the sound and the memory that is kept, which a
+    /// chip can change.
+    pub(crate) fn catch_up(&mut self) {
         self.sync();
         self.ppu.catch_up(self.beam());
         self.sound.catch_up(self.clock);
-        // It can change the memory that is kept.
         self.run_chip();
     }
 
@@ -699,6 +705,18 @@ impl Bus {
     /// The main memory, for tests and tools.
     pub(crate) fn main_memory(&self) -> &[u8] {
         &*self.main
+    }
+
+    /// The line, and whether the automatic reading of the pads runs.
+    #[cfg(test)]
+    pub(crate) fn line_and_pads(&mut self) -> (u16, bool) {
+        self.sync();
+        (self.line.number, self.pads_busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn main_memory_mut(&mut self) -> &mut [u8] {
+        &mut *self.main
     }
 }
 

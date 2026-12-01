@@ -2,6 +2,8 @@
 //! written. From fullsnes, "Cart SA-1" and "SA-1 Memory Control", and the Super Famicom
 //! Development Wiki's "SA-1 Registers" ("the wiki" here).
 
+use forge_state::state_struct;
+
 /// BW-RAM has 256 KB of addresses, from $400000 on.
 const BW_RAM: u32 = 0x4_0000;
 
@@ -84,6 +86,17 @@ pub(crate) struct Map {
     /// BBF.
     pub format: u8,
 }
+state_struct!(Map {
+    blocks,
+    main_window,
+    window,
+    main_writes_bw_ram,
+    writes_bw_ram,
+    protected,
+    main_writes_i_ram,
+    writes_i_ram,
+    format,
+});
 
 impl Map {
     /// After a reset (fullsnes, "SA-1 I/O Map").

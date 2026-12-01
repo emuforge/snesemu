@@ -42,6 +42,8 @@
 //!   each call of [`Sa1::read`], [`Sa1::write`], [`Sa1::vector`] or [`Sa1::run_to`] too: it is only
 //!   true as long as none was made.
 //! - **At the end of a frame,** and before a save, call [`Sa1::run_to`].
+//! - **Savestates:** [`Sa1`] is forge's `Stateful`. After loading, [`Sa1::time`] has to be the core's
+//!   time, or the state cannot be used.
 //! - **[`Sa1::set_main_uses`]** can say which memory the main processor uses, so that the SA-1
 //!   waits for it. That rule is a guess (`timing.rs`). Without a call, the SA-1 never waits for it.
 //!
@@ -119,6 +121,7 @@ mod signals;
 mod timer;
 mod timing;
 
+use forge_state::{StateIo, Stateful};
 use snes_65816::{Cpu, Next};
 
 use chip::{Chip, Held, Side};
@@ -153,6 +156,24 @@ pub enum Region {
 pub struct Sa1 {
     cpu: Cpu,
     chip: Chip,
+}
+
+impl Stateful for Sa1 {
+    /// All of the chip but for the region, which has to be the same. It is a section of its own.
+    /// After it has failed, another state has to be loaded.
+    ///
+    /// All times fit [`Sa1::time`], so that it never has much to catch up with. **Call
+    /// [`Sa1::run_to`] before saving, and compare [`Sa1::time`] with the core's after loading.**
+    fn state(&mut self, io: &mut StateIo) {
+        io.section(*b"SA1 ", 1, |io, _| {
+            let Self { cpu, chip } = self;
+            cpu.state(io);
+            chip.state(io);
+            if io.loading() && io.failed().is_none() && !chip.loaded(cpu) {
+                io.fail("the SA-1 has values that it cannot have");
+            }
+        });
+    }
 }
 
 impl Sa1 {

@@ -1,0 +1,21 @@
+[package]
+name = "snesemu-lab"
+description = "The snesemu compatibility lab: games run without a window, unattended."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-app = { git = "https://github.com/emuforge/forge", rev = "fb2e9136aa113e5f1e3c2b92b161d25c225e3b12" }
+# The whole lab of a stepped console.
+forge-sweep = { git = "https://github.com/emuforge/forge", rev = "fb2e9136aa113e5f1e3c2b92b161d25c225e3b12" }
+snes-65816 = { path = "../../crates/snes-65816" }
+snesemu-core = { path = "../../crates/snesemu-core" }

@@ -7,6 +7,8 @@
 
 use std::ops::Range;
 
+use forge_state::state_struct;
+
 use crate::background::{self, Layer};
 use crate::beam::WIDTH;
 use crate::colour::{self, Palette, choose};
@@ -34,6 +36,16 @@ pub struct Previous {
     pub with_sub: u16,
     /// A mask: the result was halved. Only set with `math`.
     pub halved: u16,
+}
+state_struct!(Previous { colour, clipped, math, with_sub, halved });
+
+impl Previous {
+    /// Whether it can be like this: it was loaded.
+    pub fn is_sane(&self) -> bool {
+        let Previous { colour, clipped, math, with_sub, halved } = *self;
+        colour < 0x8000
+            && [clipped, math, with_sub, halved].iter().all(|mask| [0, !0].contains(mask))
+    }
 }
 
 /// What is kept from one piece to the next, so that it is not made again. It is found

@@ -119,6 +119,7 @@ mod dsp;
 mod envelope;
 mod gauss;
 mod run;
+mod state;
 #[cfg(test)]
 mod tests;
 

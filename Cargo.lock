@@ -608,6 +608,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-lab"
+version = "0.1.0"
+source = "git+https://github.com/emuforge/forge?rev=fb2e9136aa113e5f1e3c2b92b161d25c225e3b12#fb2e9136aa113e5f1e3c2b92b161d25c225e3b12"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "forge-menu"
 version = "0.1.0"
 source = "git+https://github.com/emuforge/forge?rev=fb2e9136aa113e5f1e3c2b92b161d25c225e3b12#fb2e9136aa113e5f1e3c2b92b161d25c225e3b12"
@@ -616,6 +626,17 @@ source = "git+https://github.com/emuforge/forge?rev=fb2e9136aa113e5f1e3c2b92b161
 name = "forge-state"
 version = "0.1.0"
 source = "git+https://github.com/emuforge/forge?rev=fb2e9136aa113e5f1e3c2b92b161d25c225e3b12#fb2e9136aa113e5f1e3c2b92b161d25c225e3b12"
+
+[[package]]
+name = "forge-sweep"
+version = "0.1.0"
+source = "git+https://github.com/emuforge/forge?rev=fb2e9136aa113e5f1e3c2b92b161d25c225e3b12#fb2e9136aa113e5f1e3c2b92b161d25c225e3b12"
+dependencies = [
+ "forge-lab",
+ "jpeg-encoder",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "futures"
@@ -1811,6 +1832,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1897,6 +1929,7 @@ dependencies = [
 name = "snes-65816"
 version = "0.1.0"
 dependencies = [
+ "forge-state",
  "serde",
  "serde_json",
 ]
@@ -1904,36 +1937,67 @@ dependencies = [
 [[package]]
 name = "snes-cx4"
 version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
 
 [[package]]
 name = "snes-dsp"
 version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
 
 [[package]]
 name = "snes-dsp1"
 version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
 
 [[package]]
 name = "snes-gsu"
 version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
 
 [[package]]
 name = "snes-ppu"
 version = "0.1.0"
+dependencies = [
+ "forge-state",
+]
 
 [[package]]
 name = "snes-sa1"
 version = "0.1.0"
 dependencies = [
+ "forge-state",
  "snes-65816",
+]
+
+[[package]]
+name = "snes-sdd1"
+version = "0.1.0"
+dependencies = [
+ "forge-state",
 ]
 
 [[package]]
 name = "snes-spc700"
 version = "0.1.0"
 dependencies = [
+ "forge-state",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "snes-spc7110"
+version = "0.1.0"
+dependencies = [
+ "forge-state",
 ]
 
 [[package]]
@@ -1948,6 +2012,7 @@ dependencies = [
 name = "snesemu-core"
 version = "0.1.0"
 dependencies = [
+ "forge-state",
  "snes-65816",
  "snes-cx4",
  "snes-dsp",
@@ -1955,6 +2020,16 @@ dependencies = [
  "snes-ppu",
  "snes-sa1",
  "snes-spc700",
+]
+
+[[package]]
+name = "snesemu-lab"
+version = "0.1.0"
+dependencies = [
+ "forge-app",
+ "forge-sweep",
+ "snes-65816",
+ "snesemu-core",
 ]
 
 [[package]]
@@ -2783,9 +2858,9 @@ dependencies = [
 
 [[package]]
 name = "zrip"
-version = "0.8.31"
+version = "0.8.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3451f705b66207cab69fefc75eacbd132ce4f79b794dd46e1bbbc090ab8e625"
+checksum = "3030a974626e31244e1496a87676b529dd587188001524cfdd16c5c64fb4990d"
 dependencies = [
  "zrip-core",
  "zrip-decode",
@@ -2794,15 +2869,15 @@ dependencies = [
 
 [[package]]
 name = "zrip-core"
-version = "0.14.5"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e272c169a339565f59a6cbef7095b21450c0b745c73445ecd4ba2b4735626b53"
+checksum = "076b01de039bb18dce66629e4b457ce51c1cc5f2d15c7fbe74aa70cfbc8d09c1"
 
 [[package]]
 name = "zrip-decode"
-version = "0.8.23"
+version = "0.8.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "044e3b74d640997a7bc77902ee11983d51d9e6494b5cdf4ef587142a7b1d0e3b"
+checksum = "bd250219eadbaad8f43f48d956d33a49e3ac96d76e30299a17f8b1f477e57928"
 dependencies = [
  "fearless_simd",
  "zrip-core",
@@ -2810,9 +2885,9 @@ dependencies = [
 
 [[package]]
 name = "zrip-encode"
-version = "0.10.8"
+version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4214e805c6a36a8480ae461fb2a58797a3cc13c3ad0cc584b7b9fc4fdc7e45e0"
+checksum = "77a1ac683b3afdf9aaf3345683791dd8710439767a13c35795bce9ca3650fb51"
 dependencies = [
  "fearless_simd",
  "zrip-core",

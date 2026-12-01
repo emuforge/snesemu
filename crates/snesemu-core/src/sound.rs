@@ -20,6 +20,7 @@
 
 mod timer;
 
+use forge_state::{StateIo, Stateful, state_struct};
 use snes_dsp::{Dsp, RAM_SIZE};
 use snes_spc700::{Bus, Spc700};
 
@@ -88,8 +89,55 @@ struct Rest {
     boot: bool,
     samples: Vec<i16>,
 }
+state_struct!(Rest {
+    ram,
+    dsp,
+    now,
+    timers,
+    to_sound,
+    to_main,
+    dsp_address,
+    test,
+    boot,
+} skip { samples });
+
+impl Stateful for Sound {
+    /// All of it but for the samples, and for which console it is, which has to be the same. It is
+    /// a section of its own. After it has failed, another state has to be loaded.
+    ///
+    /// Saving first brings the timers up to date. [`Sound::catch_up`] comes before it, and
+    /// [`Sound::is_at`] after loading.
+    fn state(&mut self, io: &mut StateIo) {
+        if !io.loading() {
+            let Rest { timers, now, .. } = &mut self.rest;
+            timers.iter_mut().for_each(|timer| timer.catch_up(*now));
+        }
+        io.section(*b"SND ", 1, |io, _| {
+            let Self { cpu, rest, ratio: _, clock, part } = self;
+            cpu.state(io);
+            rest.state(io);
+            clock.state(io);
+            part.state(io);
+            if io.loading() {
+                rest.samples.clear();
+                if !rest.timers.iter().all(|timer| timer.is_sane(rest.now)) {
+                    io.fail("a timer of the sound side has values that it cannot have");
+                }
+            }
+        });
+    }
+}
 
 impl Sound {
+    /// Whether it was brought up to this master clock, and has done as many cycles as there are until
+    /// then. This is for one that was loaded.
+    #[must_use]
+    pub fn is_at(&self, clock: u64) -> bool {
+        let (cycles, clocks) = self.ratio;
+        let parts = u128::from(self.rest.now) * u128::from(clocks) + u128::from(self.part);
+        self.clock == clock && self.part < clocks && parts == u128::from(clock) * u128::from(cycles)
+    }
+
     /// The sound side as it is turned on, at master clock 0.
     #[must_use]
     pub fn new(video: Video) -> Self {
@@ -169,6 +217,14 @@ impl Sound {
     pub fn ports(&self) -> Ports {
         let Rest { to_sound, to_main, boot, .. } = self.rest;
         Ports { to_sound, to_main, pc: self.cpu.pc, boot, halted: self.cpu.is_halted() }
+    }
+
+    /// Puts a program into memory and starts it.
+    #[cfg(test)]
+    pub(crate) fn start(&mut self, program: &[u8], at: u16) {
+        self.rest.ram[usize::from(at)..][..program.len()].copy_from_slice(program);
+        self.rest.boot = false;
+        self.cpu.reset(at);
     }
 
     /// What was made since [`Sound::clear_samples`], left and right in turn.

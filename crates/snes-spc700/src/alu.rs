@@ -281,13 +281,13 @@ impl Spc700 {
     ///
     /// The documents say only that the result is wrong when the quotient is over 511. How it is
     /// wrong is in none of them. This divides by shifting and subtracting, with a remainder of 8
-    /// bits, and the bit that is shifted out inverts the comparison. That is a known way to
-    /// describe this instruction. It was not derived from a measurement, and it was only checked
-    /// against SingleStepTests' cases, which are another emulator's. When the quotient fits, it is
-    /// the same as ordinary division. With X = 0, subtracting changes nothing, and A is the
-    /// complement of the bits that were shifted out of Y, as in those cases. It gives their A and Y
-    /// in all 1,000, of which 234 do not fit. Adding the bit to the comparison instead gives 3 of
-    /// those 234.
+    /// bits, and the bit that is shifted out inverts the comparison. When the quotient fits, it is
+    /// the same as ordinary division.
+    ///
+    /// **It rests on SingleStepTests' cases,** which are another emulator's and no measurement of a
+    /// chip. Of 120 ways to divide like this, it is the only one that agrees with all 1,000.
+    /// 17 others agree with the 766 in which the quotient fits, and with at most 3 of the other 234.
+    /// `tests/division.rs` repeats this. The rule was known before, and was not derived from them.
     ///
     /// H compares the low halves of Y and X. The documents say only that it changes, and this too
     /// is from the tests, where all 1,000 cases agree. No measurement of a chip was found for

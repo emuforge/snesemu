@@ -11,6 +11,8 @@
 //! - **NMI is an edge** of its flag and its switch together, as in the main processor. So the next
 //!   one comes only after the flag was cleared, or its switch was off.
 
+use forge_state::state_struct;
+
 use crate::timing::CYCLE;
 
 /// The bits of CFR, CIE and CIC, and of CCNT for the first and last.
@@ -56,6 +58,18 @@ pub(crate) struct Signals {
     pub main_flags: u8,
     pub main_enabled: u8,
 }
+state_struct!(Signals {
+    control,
+    vectors,
+    flags,
+    enabled,
+    nmi_line,
+    nmi_latch,
+    main_control,
+    main_vectors,
+    main_flags,
+    main_enabled,
+});
 
 impl Signals {
     /// When the console is turned on. What has no documented value is 0.
@@ -71,6 +85,15 @@ impl Signals {
         main_flags: 0,
         main_enabled: 0,
     };
+
+    /// Whether they can be like this: they were loaded. There are no other flags, and the latch is
+    /// set with the line.
+    pub(crate) fn is_sane(&self) -> bool {
+        let line = self.flags & self.enabled & own::NMI != 0;
+        self.flags & !(own::IRQS | own::NMI) == 0
+            && self.main_flags & !main::IRQS == 0
+            && self.nmi_line == line
+    }
 
     /// The console's reset. The vectors have no documented value, and stay.
     pub(crate) fn reset(&mut self) {

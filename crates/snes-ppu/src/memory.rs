@@ -1,5 +1,7 @@
 //! VRAM, CGRAM and OAM, with the ports that the CPU reads and writes them through.
 
+use forge_state::{StateIo, Stateful, state_struct};
+
 /// The words of VRAM. Bit 15 of an address is not connected.
 pub const VRAM_WORDS: usize = 0x8000;
 
@@ -17,6 +19,19 @@ pub struct Vram {
     pub mode: u8,
     address: u16,
     prefetch: u16,
+}
+
+impl Stateful for Vram {
+    fn state(&mut self, io: &mut StateIo) {
+        let Vram { words, mode, address, prefetch } = self;
+        // Many words at a time are much faster than one.
+        for words in words.as_chunks_mut::<512>().0 {
+            state_of_words(words, io);
+        }
+        mode.state(io);
+        address.state(io);
+        prefetch.state(io);
+    }
 }
 
 impl Vram {
@@ -116,8 +131,14 @@ pub struct Cgram {
     second: bool,
     latch: u8,
 }
+state_struct!(Cgram { colours, address, second, latch });
 
 impl Cgram {
+    /// Whether it can be like this: it was loaded.
+    pub fn is_sane(&self) -> bool {
+        self.colours.iter().all(|&colour| colour < 0x8000)
+    }
+
     /// CGRAM with zeros. What it has at power-on is not documented.
     pub fn new() -> Self {
         Cgram { colours: [0; 256], address: 0, second: false, latch: 0 }
@@ -179,8 +200,14 @@ pub struct Oam {
     address: u16,
     latch: u8,
 }
+state_struct!(Oam { bytes, written, rotate, address, latch });
 
 impl Oam {
+    /// Whether it can be like this: it was loaded.
+    pub fn is_sane(&self) -> bool {
+        self.written < 0x200 && self.address < 0x400
+    }
+
     /// OAM with zeros. What it has at power-on is not documented.
     pub fn new() -> Self {
         Oam { bytes: [0; 544], written: 0, rotate: false, address: 0, latch: 0 }
@@ -243,6 +270,15 @@ impl Oam {
 
     fn step(&mut self) {
         self.address = (self.address + 1) & 0x3FF;
+    }
+}
+
+/// Saves or loads words together. They are in the state as they would be one by one.
+fn state_of_words<const WORDS: usize>(words: &mut [u16; WORDS], io: &mut StateIo) {
+    let mut bytes = words.map(u16::to_le_bytes);
+    io.bytes(bytes.as_flattened_mut());
+    if io.loading() {
+        *words = bytes.map(u16::from_le_bytes);
     }
 }
 

@@ -18,6 +18,9 @@
 //! - **The end of a frame:** after the last of [`Ppu::frame_lines`], the core calls
 //!   [`Ppu::start_frame`]. It does not for the first frame after power-on or reset.
 //! - **WRIO and light guns:** [`Ppu::set_latch_pin`].
+//! - **Reset:** [`Ppu::catch_up`] and then [`Ppu::reset`].
+//! - **Savestates:** [`Ppu`] is forge's `Stateful`, and says there what a state has. After it was
+//!   loaded, [`Ppu::line`] and [`Ppu::in_vblank`] have to fit where the core is.
 //!
 //! # When it catches up
 //!

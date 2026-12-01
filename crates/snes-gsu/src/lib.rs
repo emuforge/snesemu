@@ -55,6 +55,8 @@
 //!   That includes a GSU that waits for a bus that SCMR took from it, and an interrupt that is
 //!   off in CFGR: then the GSU can be left alone.
 //! - **Call [`Gsu::next_event`] again after each read, write, reset and loaded state.**
+//! - **Savestates:** [`Gsu`] is forge's `Stateful`. [`Gsu::run_to`] comes before saving, and
+//!   [`Gsu::fits`] says whether one that was loaded can be at that time.
 //!
 //! # What it rests on
 //!
@@ -79,6 +81,7 @@ mod map;
 mod memory;
 mod pixels;
 mod registers;
+mod state;
 #[cfg(test)]
 mod tests;
 mod timing;

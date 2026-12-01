@@ -39,6 +39,7 @@ mod access;
 mod address;
 mod alu;
 pub mod decode;
+mod state;
 
 pub use decode::{Access, Addressing};
 

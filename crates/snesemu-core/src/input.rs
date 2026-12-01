@@ -5,6 +5,8 @@
 //! the Super Famicom Development Wiki ("Registers"). The multitap, mouse and light guns are not
 //! there yet.
 
+use forge_state::state_struct;
+
 /// The buttons of a pad, as bits of what [`Pads::set`] takes. These are also the bits of $4218 and $4219.
 pub mod button {
     /// The lower button on the right.
@@ -45,8 +47,15 @@ pub struct Pads {
     /// $4016 bit 0: while it is set, the pads are latched all the time.
     strobe: bool,
 }
+state_struct!(Pads { held, latched, read, strobe });
 
 impl Pads {
+    /// Whether they can be like this: they were loaded.
+    pub(crate) fn is_sane(&self) -> bool {
+        self.held.iter().chain(&self.latched).all(|pad| pad & !button::ALL == 0)
+            && self.read.iter().all(|&read| read <= 16)
+    }
+
     /// Says what is held from now on.
     pub fn set(&mut self, held: [u16; 2]) {
         self.held = held.map(|held| held & button::ALL);

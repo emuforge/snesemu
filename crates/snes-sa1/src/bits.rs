@@ -12,6 +12,8 @@
 //! - In the other mode, a read of $230D is a step. It does not know whether $230C or $230D does it.
 //! - Reading takes no time.
 
+use forge_state::state_struct;
+
 use crate::map;
 
 /// 24 bits of bytes.
@@ -29,8 +31,14 @@ pub(crate) struct Bits {
     /// The current place, in bits.
     place: u32,
 }
+state_struct!(Bits { control, address, place });
 
 impl Bits {
+    /// Whether it can be like this: it was loaded.
+    pub(crate) fn is_sane(&self) -> bool {
+        self.place < PLACES
+    }
+
     fn step(&mut self) {
         let length = match self.control & 0x0F {
             0 => 16,

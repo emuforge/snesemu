@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=snesemu
+Comment=Super Nintendo emulator
+Exec=snesemu %f
+Icon=snesemu
+Terminal=false
+Categories=Game;Emulator;

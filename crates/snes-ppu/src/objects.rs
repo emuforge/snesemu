@@ -5,6 +5,8 @@
 //! Wiki, "Sprites" and "Errata", and fullsnes, "SNES PPU Sprites" and "SNES Timing PPU
 //! Memory Accesses".
 
+use forge_state::{StateIo, Stateful};
+
 use crate::memory::{Oam, VramWords};
 use crate::picture::MOST_LINES;
 use crate::registers::Registers;
@@ -45,6 +47,19 @@ pub struct Search {
     /// A bit for each object that was found. Bit 0 is for `first`, bit 1 for the next, and
     /// so on.
     found: u128,
+}
+
+impl Stateful for Search {
+    fn state(&mut self, io: &mut StateIo) {
+        let Search { range_over, time_over, looked_at, first, found } = self;
+        range_over.state(io);
+        time_over.state(io);
+        looked_at.state(io);
+        first.state(io);
+        let mut halves = [*found as u64, (*found >> 64) as u64];
+        halves.state(io);
+        *found = u128::from(halves[0]) | u128::from(halves[1]) << 64;
+    }
 }
 
 /// One object's values.
@@ -143,6 +158,17 @@ impl Search {
     /// With nothing to look for.
     pub fn new() -> Self {
         Search { range_over: false, time_over: false, looked_at: ALL, first: 0, found: 0 }
+    }
+
+    /// Whether it can be like this: it was loaded. `looks` is whether there is a search in this
+    /// line.
+    pub fn is_sane(&self, looks: bool) -> bool {
+        let found_later = self.found.checked_shr(self.looked_at.into()).unwrap_or(0);
+        self.looked_at <= ALL
+            && (looks || self.looked_at == ALL)
+            && self.first < ALL
+            && self.found.count_ones() <= MOST_OBJECTS
+            && found_later == 0
     }
 
     /// Starts a search, or leaves it out (`None`) when no line follows that is drawn.
@@ -327,6 +353,26 @@ pub struct ObjectLine {
     pub pixels: Pixels,
     /// Whether there is any.
     pub any: bool,
+}
+
+impl Default for ObjectLine {
+    fn default() -> Self {
+        ObjectLine::new()
+    }
+}
+
+impl Stateful for ObjectLine {
+    fn state(&mut self, io: &mut StateIo) {
+        let ObjectLine { pixels, any } = self;
+        pixels.state(io);
+        if io.loading() {
+            *any = *pixels != EMPTY;
+            let is_object = |&pixel: &u16| pixel == 0 || (128..=255).contains(&(pixel & 0xFF));
+            if !pixels.iter().all(|pixel| is_object(pixel) && pixel >> 8 < 4) {
+                io.fail("a line has objects that there cannot be");
+            }
+        }
+    }
 }
 
 impl ObjectLine {

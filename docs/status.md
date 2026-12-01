@@ -8,7 +8,7 @@ game was played to its end, and nothing was compared with a console.
 | Part | State |
 |---|---|
 | Main processor (65C816) | All instructions. SingleStepTests' 5,080,400 cases agree in each cycle. These are not measurements of a chip. **Open:** in emulation mode, documents differ on whether the second byte of a `(d,X)` pointer wraps in its page. Here it does not, and 264 of the cases depend on it |
-| Sound processor (SPC700) | All instructions, and it can stop after any cycle. SingleStepTests' 256,000 cases come from another emulator. 249,000 agree as they are. In the 7,000 of the `[dp]+Y` loads, the wait is at another cycle: here it is where Bleakley's table has it, and the test moves it. How `DIV` overflows was only checked against these cases |
+| Sound processor (SPC700) | All instructions, and it can stop after any cycle. SingleStepTests' 256,000 cases come from another emulator. 249,000 agree as they are. In the 7,000 of the `[dp]+Y` loads, the wait is at another cycle: here it is where Bleakley's table has it, and the test moves it. How `DIV` overflows rests only on these cases: of 120 ways that were tried, one agrees with all 1,000 of its cases |
 | S-DSP | All voices, the echo, noise and envelopes, with each register in its documented step. **The table for interpolation is an approximation** (a B-spline), as no exact description was used. It can be heard in principle |
 | Sound boot program | Ours. Games go back into it at `$FFC0`, `$FFC2` and `$FFC9`, and all three work |
 | Picture | All modes, objects, windows, colour math, mosaic, high resolution and interlace. In 22,500 frames of 15 games, whole lines gave the same picture as dot by dot. Changes in the middle of a line take effect at the dot that comes out, which is a guess for backgrounds |
@@ -21,7 +21,7 @@ game was played to its end, and nothing was compared with a console.
 | Chip | State |
 |---|---|
 | Cx4 | Both games ran for 90 seconds, in all 12 releases that were tried, without an instruction that it does not know. Pictures of both look right |
-| Super FX | 28 of 30 releases that were tried show changing pictures. Stunt Race FX and Wild Trax stop early. GETBH and GETBL keep the other byte of Sreg, where fullsnes has Dreg: four games need this. Its times are partly guesses |
+| Super FX | 27 of 30 releases that were tried show changing pictures. Stunt Race FX (in both releases) and Wild Trax stop early. GETBH and GETBL keep the other byte of Sreg, where fullsnes has Dreg: four games need this. Its times are partly guesses |
 | SA-1 | 46 of 50 releases that were tried show changing pictures and make sound. Kirby's Dream Land 3 (in both languages) stays white. Dragon Ball Z: Hyper Dimension (in both languages) stays on its title. How its processors wait for each other is a guess |
 | DSP-1 | Not joined to the core. Its crate has the eight commands that are described in public, and two that are guesses. **The four for the ground in mode 7 are missing** |
 | DSP-2 to DSP-4, ST010, ST011, ST018, S-DD1, SPC7110, OBC1, clocks | Not there |

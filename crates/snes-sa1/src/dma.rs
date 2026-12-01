@@ -14,6 +14,8 @@
 //! - Another start ends the running DMA. Turning DMA off in DCNT, or turning character conversion
 //!   on, does so too. The running DMA's flag is not set then.
 
+use forge_state::{state_enum, state_struct};
+
 use crate::NEVER;
 use crate::chip::Chip;
 use crate::convert::{Conversion, Rows};
@@ -31,15 +33,17 @@ const TO_BW_RAM: u8 = 0x04;
 const END: u8 = 0x80;
 
 /// One end of a DMA.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum End {
+    #[default]
     Rom,
     BwRam,
     IRam,
 }
+state_enum!(End { Rom, BwRam, IRam });
 
 /// A normal DMA that is not done.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Transfer {
     source: End,
     destination: End,
@@ -52,8 +56,21 @@ pub(crate) struct Transfer {
     clocks: u64,
     priority: bool,
 }
+state_struct!(Transfer { source, destination, from, to, left, next, clocks, priority });
 
 impl Transfer {
+    /// Whether it can be like this at a time: it was loaded. The next byte is the first one
+    /// after that time, and there are at most 65,535 after the first place, which has 24 bits.
+    fn is_sane(&self, now: u64) -> bool {
+        self.destination != End::Rom
+            && self.source != self.destination
+            && self.left != 0
+            && matches!(self.clocks, DMA_FAST | DMA_SLOW)
+            && (now + 1..=now + self.clocks).contains(&self.next)
+            && self.from < 0x200_0000
+            && self.to < 0x200_0000
+    }
+
     /// When the last byte moves, and the flag is set.
     fn end(&self) -> u64 {
         self.next + u64::from(self.left - 1) * self.clocks
@@ -75,8 +92,17 @@ pub(crate) struct Dma {
     /// What type 2 keeps.
     pub rows: Rows,
 }
+state_struct!(Dma { control, parameters, source, destination, length, transfer, conversion, rows });
 
 impl Dma {
+    /// Whether it can be like this at a time: it was loaded.
+    pub(crate) fn is_sane(&self, now: u64) -> bool {
+        self.parameters & END == 0
+            && self.transfer.as_ref().is_none_or(|it| it.is_sane(now))
+            && self.conversion.as_ref().is_none_or(|it| it.is_sane(now))
+            && self.rows.is_sane()
+    }
+
     pub(crate) const POWER_ON: Self = Self {
         control: 0,
         parameters: 0,

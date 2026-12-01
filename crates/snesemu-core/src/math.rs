@@ -10,6 +10,8 @@
 //! - **A start while one is running** does nothing. The documents say that it does not start
 //!   again and spoils the result, but not how.
 
+use forge_state::{StateIo, Stateful, state_struct};
+
 /// Both, with their registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Math {
@@ -20,6 +22,7 @@ pub struct Math {
     product: u16,
     running: Option<Running>,
 }
+state_struct!(Math { factor, dividend, quotient, product, running });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Running {
@@ -27,11 +30,37 @@ struct Running {
     since: u64,
     work: Work,
 }
+state_struct!(Running { since, work });
+
+impl Default for Running {
+    fn default() -> Self {
+        Self { since: 0, work: Work::Multiply(0, 0) }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
     Multiply(u8, u8),
     Divide(u16, u8),
+}
+
+impl Stateful for Work {
+    fn state(&mut self, io: &mut StateIo) {
+        let (mut divides, mut left, mut right) = match *self {
+            Self::Multiply(left, right) => (false, u16::from(left), right),
+            Self::Divide(left, right) => (true, left, right),
+        };
+        divides.state(io);
+        left.state(io);
+        right.state(io);
+        if io.loading() {
+            *self = match u8::try_from(left) {
+                _ if divides => Self::Divide(left, right),
+                Ok(left) => Self::Multiply(left, right),
+                Err(_) => return io.fail("a factor is too large"),
+            };
+        }
+    }
 }
 
 impl Work {
@@ -59,7 +88,15 @@ impl Math {
         Self { factor: 0xFF, dividend: 0xFFFF, quotient: 0, product: 0, running: None }
     }
 
-    fn finish(&mut self, now: u64) {
+    /// Whether it can be like this after `now` cycles: it was loaded.
+    #[must_use]
+    pub fn is_sane(&self, now: u64) -> bool {
+        self.running.is_none_or(|running| running.since <= now)
+    }
+
+    /// Ends what is done after `now` cycles. Reads and writes do this, so it only matters for
+    /// comparing states.
+    pub fn finish(&mut self, now: u64) {
         if let Some(Running { since, work }) = self.running
             && now - since >= work.cycles()
         {

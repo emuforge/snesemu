@@ -1,10 +1,11 @@
-//! Running it late or ahead, in any pieces, or from a copy, is the same as clock by clock. And
-//! whatever runs, it never panics or hangs.
+//! Running it late or ahead, in any pieces, from a copy or from a loaded state, is the same as clock
+//! by clock. And whatever runs, it never panics or hangs.
 
 mod common;
 
 use common::{Cart, Random, random_program};
-use snes_gsu::{Ahead, Model};
+use forge_state::{StateIo, Stateful};
+use snes_gsu::{Ahead, Gsu, Model};
 
 const SIZES: [usize; 9] = [0, 1, 3, 100, 0x2000, 0x8000, 0xc123, 0x1_0000, 0x2_0000];
 
@@ -18,6 +19,10 @@ enum Access {
 /// A cartridge with a random program in the ROM, the RAM and the cache.
 fn cart(random: &mut Random) -> Cart {
     let model = [Model::Mario, Model::Gsu1, Model::Gsu2][random.below(3) as usize];
+    cart_with(model, random)
+}
+
+fn cart_with(model: Model, random: &mut Random) -> Cart {
     let mut cart = Cart::new(model);
     let rom = [0, 1, 777, 0x8000, 0x1_8000, 0x2_0000][random.below(6) as usize];
     let ram = SIZES[random.below(9) as usize];
@@ -290,4 +295,127 @@ fn random_bytes_never_panic_or_hang() {
             cart.gsu.next_event();
         }
     }
+}
+
+fn save(gsu: &mut Gsu) -> Vec<u8> {
+    let mut io = StateIo::save();
+    gsu.state(&mut io);
+    io.into_bytes()
+}
+
+fn load(gsu: &mut Gsu, state: &[u8]) -> Result<(), String> {
+    let mut io = StateIo::load(state.to_vec());
+    gsu.state(&mut io);
+    io.failed().map_or(Ok(()), |why| Err(why.to_owned()))
+}
+
+#[test]
+fn a_loaded_gsu_fits_its_time_and_goes_on_as_the_one_that_was_saved() {
+    let mut random = Random(0x1357_0246_8ace_0009);
+    let (mut running, mut stopping, mut waiting) = (0, 0, 0);
+    for round in 0..300 {
+        let model = [Model::Mario, Model::Gsu1, Model::Gsu2][round % 3];
+        let mut plain = cart_with(model, &mut random);
+        // It has the state of something else.
+        let mut other = cart_with(model, &mut random);
+        other.set(15, 0x8000);
+        for _ in 0..30 {
+            plain.run_to(plain.now + pause(&mut random));
+            for access in access(&mut random, plain.gsu.running()) {
+                apply(&mut plain, access);
+            }
+            // Some are saved at once, some in the middle of what that started, and some just
+            // before its end, where that comes soon.
+            if random.once_in(2) {
+                plain.run_to(plain.now + pause(&mut random));
+                let mut ahead = plain.clone();
+                let events = (0..200).map_while(|_| {
+                    let time = ahead.gsu.next_event()?;
+                    ahead.run_to(time);
+                    Some(time)
+                });
+                let last = events.last().filter(|_| plain.gsu.running());
+                if let Some(time) = last.filter(|_| !ahead.gsu.running()) {
+                    plain.run_to(time - 1);
+                    stopping += 1;
+                }
+            }
+            running += u32::from(plain.gsu.running());
+            waiting += u32::from(plain.gsu.next_event().is_none() && plain.gsu.running());
+
+            let state = save(&mut plain.gsu);
+            let mut new = Cart { gsu: Gsu::new(model), ..plain.clone() };
+            other = Cart { gsu: other.gsu, ..plain.clone() };
+            let mut carts = [&mut new, &mut other];
+            for cart in &mut carts {
+                load(&mut cart.gsu, &state).unwrap();
+                assert!(cart.gsu.fits(cart.now), "{round}: {:?} at {}", cart.gsu, cart.now);
+                assert!(**cart == plain, "{round}");
+            }
+            let mut plain = plain.clone();
+            for _ in 0..3 {
+                let time = plain.now + pause(&mut random);
+                let accesses = access(&mut random, plain.gsu.running());
+                plain.run_to(time);
+                carts.iter_mut().for_each(|cart| cart.run_to(time));
+                for access in accesses {
+                    let read = apply(&mut plain, access);
+                    for cart in &mut carts {
+                        assert_eq!(apply(cart, access), read);
+                        assert!(**cart == plain, "{round}: {access:x?}");
+                    }
+                }
+            }
+        }
+    }
+    println!("{running} ran, {stopping} were about to end, and {waiting} waited");
+    assert!(running > 3000 && stopping > 100 && waiting > 100);
+}
+
+#[test]
+fn a_damaged_state_is_refused_or_runs_soon() {
+    let mut random = Random(0x2222_4444_8888_000b);
+    let (mut refused, mut not_now, mut ran) = (0, 0, 0);
+    for _ in 0..20 {
+        let mut cart = cart(&mut random);
+        cart.run_to(50_000_000);
+        for _ in 0..4 {
+            for access in access(&mut random, cart.gsu.running()) {
+                apply(&mut cart, access);
+            }
+            cart.run_to(cart.now + pause(&mut random) / 8);
+        }
+        let state = save(&mut cart.gsu);
+        let mut other = cart.clone();
+        for at in 0..state.len() {
+            assert!(load(&mut other.gsu, &state[..at]).is_err(), "{at}");
+            for value in [0, 1, 0x10, 0x7f, 0x80, 0xff, random.byte()] {
+                let mut damaged = state.clone();
+                damaged[at] = value;
+                if load(&mut other.gsu, &damaged).is_err() {
+                    refused += 1;
+                } else if !other.gsu.fits(cart.now) {
+                    not_now += 1;
+                } else {
+                    ran += 1;
+                    other.gsu.next_event();
+                    other.run_to(cart.now + 3000);
+                    other.gsu.next_event();
+                    other.read(0x3031);
+                    other.write(0x3030, 0x20);
+                    other.run_to(cart.now + 6000);
+                }
+            }
+        }
+    }
+    assert!(refused > 1000 && not_now > 100 && ran > 1000, "{refused}, {not_now} and {ran}");
+}
+
+/// When this fails, what is in a state changed: give its section a new version, and still read
+/// the one before.
+#[test]
+fn the_layout_of_a_state_is_the_one_of_its_version() {
+    let mut io = StateIo::probe();
+    Gsu::new(Model::Gsu2).state(&mut io);
+    assert_eq!(io.shape_hash(), 14443817083060659448);
 }

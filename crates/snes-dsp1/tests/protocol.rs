@@ -2,6 +2,7 @@
 
 mod common;
 use common::{Console, Random};
+use forge_state::{StateIo, Stateful};
 use snes_dsp1::{COMMANDS, DATA_ROM_TEST, Dsp1, IDLE, Port, Support, UNANSWERED, Wiring, command};
 
 /// Ready, for one byte.
@@ -259,6 +260,98 @@ fn random_accesses_never_panic_and_a_copy_does_the_same_as_the_chip() {
     }
     let there = COMMANDS.iter().filter(|entry| entry.support != Support::Missing);
     assert!(there.clone().all(|entry| chip.log().was_sent(entry.opcode)));
+}
+
+fn save(chip: &mut Dsp1) -> Vec<u8> {
+    let mut io = StateIo::save();
+    chip.state(&mut io);
+    io.into_bytes()
+}
+
+fn load(chip: &mut Dsp1, state: &[u8]) -> Result<(), String> {
+    let mut io = StateIo::load(state.to_vec());
+    chip.state(&mut io);
+    io.failed().map_or(Ok(()), |why| Err(why.to_owned()))
+}
+
+#[test]
+fn a_loaded_chip_fits_its_time_and_goes_on_as_the_one_that_was_saved() {
+    let mut random = Random(6);
+    let mut chip = Dsp1::new();
+    // It has an older state.
+    let mut old = Dsp1::new();
+    let mut busy = 0;
+    let mut t = 0;
+    for round in 0..40_000 {
+        let pace = if round % 2_000 < 1_000 { 16 } else { 600 };
+        t += random.next() % pace;
+        access(&mut chip, &mut random, t);
+        busy += u32::from(chip.next_event().is_some());
+        let state = save(&mut chip);
+        let mut new = Dsp1::new();
+        let (mut plain, mut later) = (chip.clone(), t);
+        for loaded in [&mut new, &mut old] {
+            load(loaded, &state).unwrap();
+            assert!(loaded.fits(t));
+            assert_eq!(*loaded, plain);
+        }
+        for _ in 0..5 {
+            later += random.next() % pace;
+            let mut same = [Random(random.0), Random(random.0)];
+            let got = access(&mut plain, &mut random, later);
+            for (loaded, random) in [&mut new, &mut old].into_iter().zip(&mut same) {
+                assert_eq!(access(loaded, random, later), got);
+                assert_eq!(*loaded, plain);
+            }
+        }
+    }
+    assert!(busy > 5_000, "{busy}");
+}
+
+#[test]
+fn a_damaged_state_is_refused_or_works() {
+    let mut random = Random(7);
+    let (mut refused, mut not_now, mut worked) = (0, 0, 0);
+    let mut chip = Dsp1::new();
+    let mut t = 1 << 30;
+    for _ in 0..200 {
+        for _ in 0..random.next() % 20 {
+            t += random.next() % 400;
+            access(&mut chip, &mut random, t);
+        }
+        let state = save(&mut chip);
+        for at in 0..state.len() {
+            assert!(load(&mut Dsp1::new(), &state[..at]).is_err(), "{at}");
+            for value in [0, 1, 2, 3, 0x18, 0x80, 0xFF, random.next() as u8] {
+                let mut damaged = state.clone();
+                damaged[at] = value;
+                let mut chip = Dsp1::new();
+                if load(&mut chip, &damaged).is_err() {
+                    refused += 1;
+                } else if !chip.fits(t) {
+                    not_now += 1;
+                } else {
+                    worked += 1;
+                    let mut console = Console { chip, clock: t };
+                    for _ in 0..20 {
+                        console.wait();
+                        assert!(console.clock < t + 100_000);
+                        access(&mut console.chip, &mut random, console.clock);
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused > 1000 && not_now > 100 && worked > 1000, "{refused}, {not_now}, {worked}");
+}
+
+/// When this fails, what is in a state changed: give its section a new version, and still read
+/// the one before.
+#[test]
+fn the_layout_of_a_state_is_the_one_of_its_version() {
+    let mut io = StateIo::probe();
+    Dsp1::new().state(&mut io);
+    assert_eq!(io.shape_hash(), 16648028819559896420, "{}", io.shape());
 }
 
 #[test]
