@@ -17,7 +17,8 @@ The maker's manual and emulators' code were not opened. **Where these two pages 
 
 - The wiki page names no source. All eight commands rest on it. Its number formats and cycles look as if they could be from the
   maker's documents. That was not checked, as it would mean opening them.
-- fullsnes also has a wiring for LoROM with 2 MB, and names the maker's manual for it. **It is not here.**
+- fullsnes also has a wiring for LoROM with 2 MB, and names the maker's manual for it. **It was not used.** `Wiring::LargeLoRom`
+  is from what games do ([how](../../docs/hw/dsp-1.md#the-place-that-games-showed)).
 
 An owner decided that the wiki's page can be a source.
 
@@ -96,5 +97,5 @@ A byte that is in neither source does nothing. It is in the log too, except $80,
 `src/lib.rs` describes the protocol and its guesses, and `src/ports.rs` where the registers are on each kind of board.
 
 Each time from the wiki is used as the first at which the next value can be exchanged. It is rounded down to master clocks, with the
-chip at 8.192 MHz. That is its highest clock, and the boards' clocks are not in the sources. The wiki does not say what its cycles are: that they
+chip at 8.192 MHz, and with the NTSC console's clock, on a PAL console too. 8.192 MHz is its highest clock, and the boards' clocks are not in the sources. The wiki does not say what its cycles are: that they
 are the chip's is a guess. An unknown byte takes 6 cycles, like a command. Both are guesses.

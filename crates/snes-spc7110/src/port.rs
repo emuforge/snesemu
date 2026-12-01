@@ -10,9 +10,9 @@
 //! not known. The self-test writes 0 to $4811-$4818, in another order, and
 //! then reads data, so the first is not the only way.
 //!
-//! **Guesses:** any write to $4811-$4818 turns it on. Until then, a read changes nothing. A read of $4818 gives its value ("performs action instead of returning value,
-//! unknown purpose"). A write of $4814 or $4815 counts for the pair also when $4818 is written
-//! between them.
+//! **Guesses:** any write to $4811-$4818 turns it on. Until then, a read changes nothing. A read
+//! of $4818 gives its value ("performs action instead of returning value, unknown purpose"). A
+//! write of $4814 or $4815 counts for the pair also when $4818 is written between them.
 
 use crate::map::data_byte;
 

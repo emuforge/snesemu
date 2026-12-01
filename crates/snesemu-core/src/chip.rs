@@ -30,7 +30,7 @@ pub(crate) enum Chip {
     Cx4(Box<Cx4>),
     SuperFx(Box<Gsu>, Model),
     Sa1(Box<Sa1>),
-    /// **It can be a DSP-2, 3 or 4,** as the header does not say which one it is.
+    /// **It can be a DSP-4,** as the header does not say which one it is.
     Dsp1(Box<Dsp1>, Wiring),
     Sdd1(Box<Sdd1>),
     Spc7110(Box<Spc7110>),

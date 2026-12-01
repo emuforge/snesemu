@@ -6,18 +6,18 @@ Super Mario Kart and Pilotwings have one. Games send it a command with some numb
 command that sends out its data, and not from an emulator. Eight of its commands are described in public. Our
 own program does those with ordinary mathematics.
 
-**It is not enough for games that use the chip for a ground plane in [mode 7](picture.md#mode-7), and the core
-does not use it yet.** The four commands for that are missing. A game with a DSP is
-[refused](cartridges.md#chips). The header also does not say which of four DSPs a cartridge has. snesemu has
-no list of games, so this has no answer yet.
+**It is not enough for games that use the chip for a ground plane in [mode 7](picture.md#mode-7).** The four
+commands for that are missing. The core uses the chip, so these games start, and
+[what they need and do not get](#what-games-send) is below.
 
 It is in `crates/snes-dsp1`. Its [README](../../crates/snes-dsp1/README.md) has every equation, the errors,
 and how the results are derived.
 
 | | Used for |
 |---|---|
-| **fullsnes,** "NEC uPD77C25 - Registers & Flags & Overview" and "BIOS Functions" | the registers, the protocol, the boards, and the commands' names |
+| **Martin Korth's fullsnes,** "NEC uPD77C25 - Registers & Flags & Overview" and "BIOS Functions" | the registers, the protocol, the boards, and the commands' names |
 | **The SNESdev Wiki's "DSP-1",** as edited on 2025-02-13 | the inputs, the outputs, the number formats, the equations and the cycles of eight commands |
+| **What games do** | where the registers are in a LoROM cartridge with more than 1 MB |
 
 An owner decided that the wiki's page can be a source. It does not name its own.
 
@@ -72,16 +72,48 @@ when it waits for a command. It is not a command, so if a program reads too much
 
 **The times are guesses in part.** The cycles come from the wiki, which does not say what they are. Here they
 are the chip's own, at its highest speed of 8.192 MHz. The boards' real speeds are in neither source. This
-gives the shortest time that could fit. If a program uses a value while the chip is busy, it only changes DR,
+gives the shortest time that could fit. It is worked out with the NTSC console's clock, on a PAL console too. So these times are about
+0.9% longer there. If a program uses a value while the chip is busy, it only changes DR,
 which is a guess.
 
 The chip uses no ROM or RAM of the cartridge, and has no interrupt. It does nothing between accesses, so it
-can wait for any time. The crate also knows where its two registers are on the kinds of boards in fullsnes
-(`ports.rs`).
+can wait for any time.
+
+## Where its registers are
+
+**The chip is added to the cartridge's own [map](cartridges.md#what-is-where).** Where its two registers are, the ROM is
+not. The rest of the cartridge is as without a chip. The header does not say which board it is, so the core chooses by
+the map and by the ROM's size:
+
+| Cartridge | Data | Status | Where it is from |
+|---|---|---|---|
+| HiROM and ExHiROM | `$00-$1F`: `$6000-$6FFF` | `$7000-$7FFF` | fullsnes |
+| LoROM, up to 1 MB, without RAM | `$30-$3F`: `$8000-$BFFF` | `$C000-$FFFF` | fullsnes, and the SNESdev Wiki |
+| LoROM, up to 1 MB, with RAM | | | **refused as "DSP-2 or DSP-3":** in fullsnes' table, only those chips are on such boards |
+| LoROM, more than 1 MB | bank `$60`: `$0000-$3FFF` | `$4000-$7FFF` | **what games do** ([below](#the-place-that-games-showed)) |
+
+Each is also in the banks `$80` higher. **A DSP-4 is on the same boards as a DSP-1, and is taken for one.** fullsnes has *Top Gear 3000* as the
+only game with a DSP-4. In none of its three releases did the picture change after the first one. `ports.rs` also has two other layouts of
+fullsnes, which the core does not use.
+
+### The place that games showed
+
+fullsnes has a layout for LoROM with 2 MB, but gives the console maker's manual as its source. It was not used.
+**So where the registers are in these cartridges was found from what their games do, with no document:**
+
+1. Three releases have a DSP and more than 1 MB of LoROM: Super Bases Loaded 2, Super 3D Baseball and Hanguk Pro Yagu. Without a
+   chip there, two of them showed one picture, and one went on.
+2. A private copy noted what they read in banks `$60-$6F`, and in the upper halves of `$30-$3F`, where smaller LoROM cartridges have
+   the chip. The only reads there were from `$E0:4000-$E0:4FFF`. Two of the games did that 3,468,271 times in 900 frames, as a program does that waits.
+3. The copy then said "ready" there. **All three wrote `$FF` once to `$E0:0000`, read `$E0:4000` once, and went on.** In 2,400 frames, they
+   showed 340, 379 and 373 different pictures. With the layout in the core, they showed the same numbers.
+
+So the status is at `$E0:4000`, and the data most likely at `$E0:0000`. **How large each place is, and that it is only in this bank and in
+`$60`, is a guess.** `$FF` is no command that is known. The chip takes it as any unknown one, and all three go on.
 
 ## What is missing, and why
 
-**19 commands have only a name in public.** Their number of inputs and outputs, their order, units and
+**21 commands have only a name in public.** Their number of inputs and outputs, their order, units and
 formats, and their equations are not described:
 
 | Commands | What is missing above all |
@@ -92,18 +124,37 @@ formats, and their equations are not described:
 | `$01`, `$11`, `$21` set an attitude | which angles or numbers make its matrix, in which order, and how large it is |
 | `$0D`, `$1D`, `$2D`, `$03`, `$13`, `$23`, `$0B`, `$1B`, `$2B` use one of these matrices | the matrix itself |
 | `$14` turns an angle in three dimensions | which angle is turned by which |
+| `$20` and `$38` have the names of `$00` and `$18` | how they differ from those |
 | `$0F` a memory test, `$2F` the version | the test's inputs and outputs. For the version, fullsnes has the result, and not the inputs |
 
 **General mathematics has many forms of a perspective projection. Which one the chip uses is the question.**
 Writing one of them without knowing would be invented, so it is not done. `$1F` sends out the chip's data. It
 is never answered, as that is its maker's.
 
+### What games send
+
+36 releases with a DSP were run for 2,400 frames each, with simple presses (`9b6b373`). Five are refused, with a DSP-2 or DSP-3: *Dungeon Master* (four) and
+*SD Gundam GX*. Three have a DSP-4 (above). **That leaves 28 with a DSP-1.** All of them showed more than 10 different pictures (*Super F1 Circus Gaiden*: 644, with
+`2dc121c`). The chip keeps a log of the commands it got. **Only the first missing one is certain:** what follows can be part of it.
+
+| The first missing command | Releases |
+|---|---|
+| `$02`, for the ground | 9, such as Super Mario Kart, Ace o Nerae!, Final Stretch and Suzuka 8 Hours |
+| `$2F`, the version | 7, such as Ballz 3D, Drift King Shutokou Battle 2 and Michael Andretti's Indy Car Challenge |
+| `$0A`, for the ground | 3: the releases of Pilotwings |
+| `$0F`, the memory test | 1: Soukou Kihei Votoms |
+| `$14`, which turns an angle | 1: Super F1 Circus Gaiden |
+| none | 7: the three of the large LoROM cartridges, whose `$FF` is unknown, and 4 that sent nothing that is missing or unknown: Bike Daisuki!, Lock On and the two of Super Air Diver |
+
+These are the first screens only. **A game that sent nothing that is missing so far can still do so later.** Pictures of some
+of these games were looked at, small. In a race of Battle Racers, the ground is an empty area. Nobody has played one.
+
 After a missing command, each byte of data that is read is 0, and the chip is always ready. What is written
 does nothing. The first write after a read is taken as a new command. This is our own choice, so that a game
 does not wait forever. Where the real command would end is not known, so what comes next can be wrong. The
 chip keeps a log of the commands that came, and of the first missing one, for reports.
 
-**A way forward** is to run games with the chip and look at what they send, from outside: which commands, how
+**A way forward** is to look at what games send, from outside: not only [which commands](#what-games-send), but also how
 many values, and in which ranges. That does not give the answers, so public documents and games alone are not
 enough for exact results. [How it was made](../how-it-was-made.md#what-is-still-not-known) has the other open
 questions.

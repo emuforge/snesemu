@@ -14,13 +14,14 @@ hardware](hw/README.md) say what each part does.
 | `crates/snes-spc700` | the [sound processor](hw/sound.md). It can stop after any cycle | a bus. Each call is one of its cycles |
 | `crates/snes-dsp` | the [S-DSP](hw/sound.md#the-s-dsp), which makes the sound, one of a sample's 32 steps at a time | the sound memory |
 | `crates/snes-ppu` | both [picture](hw/picture.md) chips, with their memories, registers and the picture | where the beam is, at each access |
-| `crates/snes-cx4`, `snes-gsu`, `snes-sa1` | chips in cartridges: the [Cx4](hw/cx4.md), the [Super FX](hw/super-fx.md) and the [SA-1](hw/sa-1.md) | the time, and the cartridge's ROM and RAM, for each call |
-| `crates/snes-dsp1` | the [DSP-1](hw/dsp-1.md), in part. **The core does not use it yet** | the time, at each access |
+| `crates/snes-cx4`, `snes-gsu`, `snes-sa1` | chips in cartridges that run by themselves: the [Cx4](hw/cx4.md), the [Super FX](hw/super-fx.md) and the [SA-1](hw/sa-1.md) | the time, and the cartridge's ROM and RAM, for each call |
+| `crates/snes-dsp1`, `snes-sdd1`, `snes-spc7110`, `snes-obc1`, `snes-srtc` | chips that mostly only do something when they are used: the [DSP-1](hw/dsp-1.md) (in part), the [S-DD1](hw/s-dd1.md), the [SPC7110](hw/spc7110.md) with its clock, and the [OBC1 and the S-RTC](hw/obc1-and-s-rtc.md) | what it uses of the time, the ROM and the RAM, for each call |
 | `crates/snesemu-core` | the console: time, the bus, DMA, interrupts, cartridges, controllers, the sound processor's timers and ports, and our own boot program | a game and the buttons |
 
 `apps/snesemu` joins the core to [forge](https://github.com/emuforge/forge)'s app, which has the window, the
-menu, the sound device and the gamepads. No crate here has `unsafe`, and none of them uses threads, files, the
-computer's clock or random numbers (but tests can read files). **No other crate knows of the core.** They know
+menu, the sound device and the gamepads. It also gives the core the player's time, for cartridges with a
+clock. `apps/snesemu-lab` runs the core without a window, with forge's lab. No crate in `crates/` has `unsafe`,
+and none of them uses threads, files, the computer's clock or random numbers (but tests can read files). **No other crate knows of the core.** They know
 the console only as a bus, a time or a place in the picture, so each one can be tested alone. Only the SA-1's
 uses another one, for its 65C816.
 
@@ -28,7 +29,8 @@ Inside `snesemu-core`:
 
 | File | What is in it |
 |---|---|
-| `console.rs` | loading a game, running a frame, and what comes out |
+| `console.rs` | loading a game, running a frame, what comes out, what a battery keeps, and savestates |
+| `bus/state.rs` | what is in a [savestate](#savestates), and the checks of one that is loaded |
 | `bus.rs` | what is at each address, time, interrupts, and the main processor's registers |
 | `dma.rs` | [DMA and HDMA](hw/dma.md) |
 | `math.rs` | the [multiplier and divider](hw/cpu.md#the-multiplier-and-the-divider) |
@@ -139,7 +141,8 @@ frame runs: [the picture](hw/picture.md#lines-and-frames) says which.
 ### What a front end sees
 
 **A front end makes a `Console`** with `load`, which takes a game's file and the settings. These are which
-console it is (NTSC or PAL, or as the cartridge says) and what every byte of main memory has at the start.
+console it is (NTSC or PAL, or as the cartridge says), what every byte of main memory has at the start, and
+the player's time, for [a cartridge with a clock](hw/cartridges.md#a-battery-with-a-clock).
 Then it calls `run_frame` with the buttons of both pads, and takes the picture and the sound:
 
 - **`run_frame` runs until the next V-blank begins,** and then to the end of that step of the main processor:
@@ -156,7 +159,10 @@ Then it calls `run_frame` with the buttons of both pads, and takes the picture a
   so it is shorter than a frame and has fewer.
 - **`frame_rate`** is a fraction: about 60.0988 frames a second on NTSC, and 50.0070 on PAL. It is for a
   picture without interlace.
-- **`cartridge().battery()`** is the memory that a battery keeps, and `load_battery` puts it back.
+- **`battery`** is what a battery keeps, and `load_battery` puts it back. [With a
+  clock](hw/cartridges.md#a-battery-with-a-clock), that is more than the cartridge's RAM, and it has to come right
+  after `load`.
+- **`save_state` and `load_state`** are for [savestates](#savestates).
 
 **The same game, settings and buttons always give the same picture and sound.** The others of its functions
 are for tests and tools. emuforge's shared interface for cores and its other modes are not here yet
@@ -179,7 +185,13 @@ other at the right time:
 | Main processor and Cx4 | `$6000` to `$7FFF`, the ROM and the RAM, and an IRQ | the chip runs up to the clock of the access. A quiet one has nothing to do |
 | Main processor and Super FX | `$3000` to `$34FF`, the ROM and the RAM, and an IRQ. **Only one of them has the ROM or the RAM at a time** | it runs up to that clock when its registers are used, and when the ROM or the RAM is used while it has it |
 | Main processor and SA-1 | registers, 2 KB of shared memory, the cartridge's RAM, an IRQ in each direction, an NMI to the SA-1, and vectors that each can change for the other. **Both can use everything at the same time** | it runs up to that clock at each access, but for the ROM, which needs nothing. Its writes happen at their exact clock ([why](hw/sa-1.md#when-each-one-sees-the-other)) |
-| Anything and the battery's memory | a front end takes it after a frame | the chip catches up at the end of the frame |
+| Main processor and DSP-1 | two registers, whose place depends on the [cartridge](hw/dsp-1.md#where-its-registers-are) | at each access, the chip looks at the clock, to know if it is still busy |
+| Main processor and S-DD1 | `$4800` to `$480F`, the ROM and the RAM. **It also sees each write of the main processor to `$4300` to `$437F`** | nothing in it depends on the time |
+| DMA and S-DD1 | **each byte that a DMA takes from the A-bus for the B-bus.** The S-DD1 is asked first, and can give a [decompressed byte](hw/s-dd1.md#how-it-knows-of-a-dma) in place of the ROM's | it takes the same 8 clocks. HDMA never asks |
+| Main processor, DMA and SPC7110 | `$4800` to `$4842`, bank `$50`, the ROMs and the RAM. DMA reads it like the main processor | results are there at once. Only its clock depends on the time, and it catches up when it is used |
+| Main processor and OBC1 | `$6000` to `$7FFF`, with eight registers near the end | nothing in it depends on the time |
+| Main processor and S-RTC | `$2800` and `$2801` | it catches up when it is used |
+| Anything and the battery's memory | a front end takes it after a frame | the chip catches up at the end of the frame. A clock's part is only taken again [when it has to be](hw/cartridges.md#a-battery-with-a-clock) |
 
 The main processor and the sound processor can only wait for each other by asking again and again. A game that
 uploads sound does this thousands of times. [The sound page](hw/sound.md#an-upload-step-by-step) goes through
@@ -196,10 +208,11 @@ out:
 | The sound side | one of its ports is used, or the frame ends | four bytes are all that both sides share, and nothing in it can interrupt the main processor |
 | Its three timers | one is read or changed | only the time, and what was written to them, decides what they count |
 | The multiplier and the divider | their result is read | they know the cycle in which they were started |
-| A cartridge's chip | the main processor or DMA uses something that it could have changed, the time comes at which it could interrupt, or the frame ends | all that it can do to the main processor goes through these. It says itself when it could next change its interrupt |
+| A Cx4, a Super FX or an SA-1 | the main processor or DMA uses something that it could have changed, the time comes at which it could interrupt, or the frame ends | all that it can do to the main processor goes through these. It says itself when it could next change its interrupt |
+| A clock in a cartridge, and whether a DSP-1 is still busy | it is used, or the frame ends | they have no interrupt, and only the time decides what they give |
 
 **Being behind has to be the same as running step by step.** Tests compare both with random accesses, for the
-picture, the sound side, the timers, the S-DSP and each of the three chips that are joined.
+picture, the sound side, the timers, the S-DSP, the Cx4, the Super FX, the SA-1, the DSP-1 and the clocks.
 `Console::set_exact` draws the picture dot by dot, with code of its own. In 22,500 frames of 15 games, it gave
 the same pictures, sound and main memory, and the same state of the main processor.
 
@@ -221,19 +234,26 @@ The core does the rest, in `chip.rs` and `bus.rs`:
 1. **The kind of cartridge in [the header](hw/cartridges.md#chips) says which chip it is.** No list of games
    does.
 2. **Its addresses become the chip's.** The table of what is at each address has pages of 8 KB, and those that
-   the chip answers for go to it. Its registers between the console's own (`$2200` to `$3FFF`) are found one
-   by one, as these pages have both. **For the pages that the chip does not answer for, the cartridge's own
-   LoROM or HiROM map counts.** In a game with an SA-1 or a Super FX, the main processor can so see ROM or RAM
-   in banks in which the chip's documents have nothing. For example, banks `$50` to `$7D` have LoROM's ROM and
-   save memory in an SA-1 game. No document says that.
+   the chip answers for go to it. This never changes while a game runs. Its registers between the console's own (`$2200` to `$3FFF`) are found one
+   by one, as these pages have both. So are those from `$4380` on, as the S-DD1 and the SPC7110
+   have them. **The rest depends on whether the chip has all of the cartridge behind it:**
+   - **The Cx4, the Super FX, the SA-1, the S-DD1 and the SPC7110 have.** Where the chip answers nothing, there is
+     open bus. The cartridge's own LoROM or HiROM map does not count, as the chip can be behind, or keep the ROM
+     or the RAM for itself. A test checks this for all pages and these chips.
+   - **The DSP-1, the OBC1 and the S-RTC have not.** The cartridge's own map counts for everything else. With an
+     OBC1, the map does not show the RAM, as the chip gives it at another place.
 3. **Its next event is one of the bus's events.** When it comes, the chip runs up to then, and says when the
    next one could be. The core looks at the interrupt and the next event again after each access that could
    have changed them.
-4. **Its interrupt and the console's own IRQ share one line.** TIMEUP shows both, and reading it clears only
-   the console's.
+4. **Its interrupt and the console's own IRQ share one line.** [TIMEUP](hw/cpu.md#the-irq-timer) shows only the
+   console's, and reading it clears only that.
 5. **Only the SA-1 replaces vectors.** The processor tells the bus when it reads a vector and not data. Then
    the SA-1 is asked first. The Cx4 and the Super FX give other bytes in place of the ROM, so nothing special
    is needed.
+
+6. **Only the S-DD1 has to do with DMA.** The bus tells it of writes to the DMA's registers, and DMA asks it for
+   each byte.
+7. **A clock adds its own part to what the battery keeps.** It also says which address a game changes it through.
 
 A game without a chip has no page and no event for one.
 
@@ -259,7 +279,7 @@ measured for this page.
 - **The sound side catches up in one go** too, but with each of its cycles one after the other.
 - **The timers, the multiplier and the divider are worked out** when they are used. They do not count in each
   cycle.
-- **Chips are left alone** until they could interrupt, or until something that they could have changed is
+- **Chips that run by themselves are left alone** until they could interrupt, or until something that they could have changed is
   used. A Super FX that is stopped and a Cx4 that is quiet cost nothing, and so does an SA-1 that is stopped.
   When the SA-1 waits for an interrupt, that time passes at once.
 - **Nothing is allocated while a game runs.**
@@ -291,3 +311,30 @@ All state is plain data, without references, threads or anything that is hidden 
 processor can stop within an instruction, and what is between two of its cycles is in its fields. **A
 `Console` can be copied between any two steps,** and the copy goes on in the same way. Each processor, picture
 chip, sound chip and cartridge chip can also be compared. What was found ahead is not part of a comparison.
+
+### Savestates
+
+**A state has everything that can change, and nothing of the game's file.** It can be made between any two steps of the main
+processor, and the console then goes on as without it. It has both processors, all memory with the
+cartridge's, the registers, latches and times of everything, and the cartridge's chip with its clock. **It does not have the finished picture and the
+frame's sound.** In the middle of a picture, or when it was interlaced, it has what later pictures need, so they
+are the same. Until the next frame is finished after loading, there is no sound, and the picture is black or,
+where the state has it, the last one.
+
+- **Before a state is made, everything catches up** to the same clock. So one moment always has the same state,
+  however far behind each part was. Catching up changes nothing that follows.
+- **What follows from the rest is not in it,** such as what each page has and when something is next due. It is
+  found again after loading.
+- **Each part is a section with a version,** which uses forge's `forge-state`. Tests record the layouts, so that
+  a change is seen. A section that changes gets a new version, and the old one is still read. So far, all have their first
+  version.
+- **A state is checked before it is used.** It has to be from the same kind of console, with the same map, sizes
+  of ROM and RAM, and chip. No part may have more to catch up with than the next event allows. One that cannot
+  be used changes nothing. It does not say which game it is from. forge's app adds that.
+
+**Tests save and load at random moments,** with random programs, on both consoles and with each chip. They compare
+consoles that went on from a state with one that was never saved: step by step, in later frames, and by
+their own states. Others check that saving changes nothing that follows, also before a reset and with the exact
+picture, and that a state from another console or cartridge is refused. For both plain maps and each chip, states
+are damaged in many places. Each one is refused and changes nothing, or it runs. **With games,
+only one state was tried, in the app:** it was loaded at once, and again after a restart.

@@ -88,8 +88,8 @@ describe parts of them in words, and they agree with fullsnes on the points that
 **Two sources found a mistake that one could not.** In fullsnes' pseudocode, one step of the coder subtracts 1
 where neviksti's program adds 1. Both were run on fullsnes' own example for mode 0. Its way gave garbage, and his
 gave the text. With his way, the examples for modes 1 and 2 come out right too. These examples are short, with 64
-bytes each, and two of the 31 contexts of mode 2 are in none of them. Whether longer data is right has to be seen with
-games. The [credits](../ATTRIBUTION.md#what-is-ported) have the details.
+bytes each, and two of the 31 contexts of mode 2 are in none of them. Since then, games have shown menus from compressed data that look
+right. This does not say that all of it is. The [credits](../ATTRIBUTION.md#what-is-ported) have the details.
 
 ## How the work was split
 
@@ -189,6 +189,9 @@ Chips are checked in the same way, against something worked out apart from the c
 | [Super FX](hw/super-fx.md) | instructions that were worked out by hand. Drawing is compared with a second, slow version that puts one dot at a time where fullsnes' pictures of the tiles say |
 | [SA-1](hw/sa-1.md) | its arithmetic with exact results, its tiles with ones that the test makes from the same bitmap, and rules for two processors that wait for each other |
 | [DSP-1](hw/dsp-1.md) | its equations in floating point. Its largest difference from them is known, but not its difference from the chip |
+| [S-DD1](hw/s-dd1.md) | data that a compressor in the tests made. It turns the description around, so a wrong description would be in both. And games, whose pictures look right |
+| [SPC7110](hw/spc7110.md) | fullsnes' example in all three modes, and neviksti's own program for the part that is ported from it. **And [the games' own test](#a-chip-that-tests-itself)** |
+| [S-RTC](hw/obc1-and-s-rtc.md#the-s-rtc) | dates that are known from elsewhere, and the game's sequence of digits |
 
 **Such a reference is apart from the code, but not from the document.** If a document is wrong or was misread,
 both can have the same mistake. Only a measurement on the real chip, or a game, can show that. Both happened:
@@ -219,7 +222,8 @@ Four titles did not get that far. Two of them are in both samples:
 
 - The XBAND is a modem, which is not there.
 - Super Game Boy 2 needs a Game Boy game.
-- *Derby Stallion 96* and *Sound Novel Tsukuru* have a slot for a data pack, which is not there.
+- *Derby Stallion 96* and *Sound Novel Tsukuru* have a slot for a data pack, and [another map](hw/cartridges.md#what-is-where). This is a map that fullsnes
+  describes, and it was not there then. With it, both go on (`2dc121c`).
 
 So each one has a likely cause that is known. Agents also looked at a picture of each game in the first
 sample, small, and saw nothing that was clearly broken. **Pictures did not show the most interesting
@@ -250,14 +254,15 @@ that load, for 2,400 frames each.**
 
 Six files use both `$FFC0` and `$FFC2`. At the end of the runs, the sound processor had stopped itself in 7
 files. **Six of them are files that enter at `$FFC9`.** The other one is *Sound Novel Tsukuru*, which did not
-work anyway. So the log also explained why they were silent: in the first version of our program, `$FFC9` was
+work then, for another reason. So the log also explained why they were silent: in the first version of our program, `$FFC9` was
 in the middle of its setup, and the next instructions there set the stack pointer.
 
-The time at which *ESPN Baseball Tonight* goes on also says that the direct page is not cleared after `$FFC9`
-(`boot.rs`).
+**One thing is not shown by this.** A log of both sides' ports had `$AA` and `$BB` soon after the game entered at `$FFC9`. They came from
+our own first program, which the game had entered in the middle of its setup. So this says nothing about the console's. That the
+direct page is cleared before `$FFC9`, and not after it, is a guess.
 
 **4. That became a rule.** All of the setup has to be in the first 9 bytes, and it has to load X in the first
-two. From `$FFC9` on, the program may not touch the stack pointer or the direct page, until a command comes.
+two. From `$FFC9` on, the program may not touch the stack pointer, until a command comes. It also leaves the direct page alone, which is the guess from above.
 Our program was changed to do this, with our own instructions. The numbers and the reasons are in `boot.rs`.
 
 **5. The rule became tests, which need no game.** One starts the program at `$FFC9` with another stack and a
@@ -295,7 +300,7 @@ all 30 Super FX files.** For each run, they counted the different pictures:
 **The first one goes against fullsnes, which says that it is Dreg.** With Dreg, Dirt Racer, Dirt Trax FX, Doom
 and Yoshi's Island stop early or show a blank screen. With Sreg, all four go on. Star Fox, Vortex and Winter
 Gold have as many different pictures as before. Nothing else was different between these runs. With that, 27
-of the 30 files show changing pictures. The comment in `execute.rs` says what was seen, and a test keeps the
+of the 30 files showed changing pictures. [TIMEUP](#timeup-and-the-cartridges-line) was why the other three did not. The comment in `execute.rs` says what was seen, and a test keeps the
 rule.
 
 This is better evidence than one game: four games need it, and others do not get worse. **It is still not a
@@ -304,6 +309,103 @@ it with one instruction. Give Sreg and Dreg different numbers, run `GETBH`, and 
 
 That the other six made no difference does not say that they are right. It only says that they are not why
 these games stopped.
+
+## TIMEUP and the cartridge's line
+
+Stunt Race FX (in both releases) and Wild Trax showed only two different pictures. A chip and the console share one
+interrupt line. When the processor enters an interrupt, a game reads `$4211` (TIMEUP), to know if the console's own timer
+was the cause. "Timing" in the Super Famicom Development Wiki says that TIMEUP also shows the cartridge's line.
+
+**A private copy of `ece0887` had a switch for that,** which ran on all 80 files with a Super FX or an SA-1. Other
+switches ran alone, on the files that they could change. Without the cartridge's line in TIMEUP, the three files went from 2 pictures to 958 to 992. **No other Super FX or
+SA-1 file gave another number.** Another change on the Super FX looked good, and was not used:
+
+| What the switch changed | Result | What was done with it |
+|---|---|---|
+| TIMEUP shows only the console's own timer | the three files go on, and no other changed | **it is the rule now** |
+| reading the lower byte of SFR also ends the Super FX's interrupt | Star Fox and Vortex show many more pictures | **not used.** No document says it, and why the games change was not found out |
+
+Then a test was changed so that it failed, and the rule was put into the real code. In `362375d`, the three showed 1,120 to 1,228 pictures in
+2,400 frames. **This goes against a document,** so it is only as strong as the games. Anyone with such a cartridge can check it: let the chip ask for its
+interrupt, keep the console's own timer off, and read `$4211`.
+
+## BW-RAM
+
+*Kirby's Dream Land 3* and its Japanese release stayed white and silent, with an SA-1. **The SA-1 can protect the start of its RAM,**
+with one register for each side. fullsnes says only of a part of this that it is "probably" so. The bits that protect its smaller I-RAM were
+tried the other way round, as the wiki has them. Many SA-1 games stopped early. So that was not the cause.
+
+**The copy also had two changes for BW-RAM:** no protection at all, and none while either side's register has its writes turned on. With each of them,
+the two games went from 16 pictures to 737 to 746, and no other SA-1 file changed. **The second way is the one that is used,** as it is the smaller change
+from the documents: the RAM is protected only while *both* sides have their writes off. That still has no document and no measurement. It is in the
+real code since `362375d`, with a test that failed before it. There, the two games showed 1,131 and 1,140 pictures in 2,400 frames.
+
+## When the script is the cause
+
+*Dragon Ball Z: Hyper Dimension* was said to be stuck, as it showed few pictures. **It is not.** Without any press, the Japanese
+release showed 494 different pictures in 2,400 frames, in a private copy of `ece0887`. With the script's presses, it stays on one screen: 48 pictures in the French and the Japanese
+release (`362375d`). The script presses Start again and again, and that is what keeps it there. Nothing in the emulator was changed. It is a
+reminder to run each game that stands out without presses too.
+
+## The place of the DSP-1
+
+Two of three games with a [DSP-1](hw/dsp-1.md) and more than 1 MB of LoROM stayed at their first picture. fullsnes has a place for the chip's registers on
+such boards, but gives the console maker's manual as its source. **So that place was not used, and it was taken out of the code.**
+Then the games were asked:
+
+1. **The game's accesses were logged,** only in the two places where the DSP-1's registers are in LoROM cartridges: the upper halves of
+   `$30-$3F`, and banks `$60-$6F`. The only reads there were from `$E0:4000-$E0:4FFF`. Two of the games did so 3,468,271 times in 900 frames.
+2. **A private copy answered "ready" there,** and noted each access with its address. All three games wrote `$FF` once to `$E0:0000`, read `$E0:4000`
+   once, and went on.
+3. **A layout with these two places was made,** and the same test as for the other boards was made for it. It failed without the layout. With it, the three
+   games show the same numbers of pictures as in the private copy.
+
+The result is the same place that was left out before. **But now it rests on what anyone can see in these games,** and
+not on the manual. What was not seen is marked as a guess: how large the places are, and in which other banks they are.
+
+## A chip that tests itself
+
+The games with an SPC7110 have a **test of the chip** in their cartridge. It runs when the save memory is empty. At first, all five files said `REG INIT`:
+**NG,** and `OK` for everything else: the RAM, the data port, the multiplier and the divider, the length of the compressed data and, in the three files of
+*Tengai Makyou Zero*, the clock. **The one line that failed is also the most useful.** No one had to know what the chip does there. The test itself says when it is right.
+
+**1. The log of its accesses.** A private copy noted each register that the test used. It reads each register once, in order, and the last one is `$4810`.
+Our chip gave the first byte of the data ROM for it. It gave the same for `$481A`. Nobody had written to the port yet.
+
+**2. One change at a time,** in all combinations, with one of the games:
+
+| What the port gives before anything is written to it | `REG INIT` |
+|---|---|
+| data at `$4810` and `$481A`, as before | NG |
+| 0 at `$4810` only | NG |
+| 0 at `$481A` only | NG |
+| **0 at both** | **OK, and the test says `ALL OK`** |
+
+**3. Which write turns it on is not known.** fullsnes says that "reportedly" the port does nothing at first, and that a number other than 0 in `$4813`
+turns it on. The games' test writes 0 to all of its registers, and then reads data. So another write has to be able to turn it on, too. Here, any
+write to one of its registers does. That is a guess, and the comment says so.
+
+**4. It became a test that needs no game.** It reads both registers before each of the eight writes, and after them. It failed before the change.
+
+**5. Then the games were run as a player would have to play them,** with the console turned off and on in between and the battery put back.
+They did not go on at once. What was learned, one step after another:
+
+| What was tried | What happened |
+|---|---|
+| turned off and on once, with the script's usual presses | part 1 ran again |
+| what is in the save was looked at | **without any press, it stayed empty.** With presses, 16 bytes of `$11` were at the end of the RAM. This is the mark that the game looks for. After a restart, it reads all 16 |
+| turned off and on, and no press after it | the games ask to press B. *Tengai Makyou Zero* also says that its save is broken, which is what it says of a new cartridge |
+| **only B was pressed** | **part 2 came: `S-RAM BACKUP` and, with the clock, `RTC BACKUP`, were OK** |
+| turned off and on a second time | the games started |
+
+**This checks code that was just written,** with a test that nobody here made: that the clock goes on while the console is off. For the RAM, it was
+first taken for a check too, and that was too much. In the app, B was pressed by mistake before part 1 had run. `S-RAM BACKUP` said OK although
+no save was kept, and `RTC BACKUP` said NG. Only the mark of 16 bytes shows that the RAM is kept.
+Two of the games came to their menus, with sound. *Tengai Makyou Zero* asks for the date and the time, and the script went no further.
+
+**What this does not show.** The test is the chip maker's or the game's, and how it works was not looked at. Each line only shows that this one check
+agreed, in runs that are always the same. A alone sets the mark, as the app showed later. Which press let part 1 come again was not tested on its own. No test
+shows that all data decompresses correctly, and no game was played. [The page about the chip](hw/spc7110.md#the-games-own-test) has each line, and how to see it.
 
 ## What is still not known
 
@@ -325,7 +427,11 @@ which console or chip it is from, and how it was measured, so that others can re
 | How long the SA-1's processors wait for each other, and the Super FX's exact times | programs that time themselves, in cartridges with these chips |
 | Where the boards have their save memory | the boards are described. But a game's file does not say which board it has, and a list of games is not allowed here |
 | The DSP-1's four commands for a ground plane | a description that can be used. Looking at what games send shows what the inputs could be, but not the exact answers |
-| Why Stunt Race FX, Wild Trax, Kirby's Dream Land 3 and Dragon Ball Z: Hyper Dimension stop early | the same way as above: find the first thing that is wrong, with one change for each run |
+| What TIMEUP shows of the cartridge's line, and when BW-RAM is protected | a program on a console, with a cartridge of one's own that has the chip. The games' behaviour is all that there is so far |
+| How much of the bank a DSP-1 fills in a large LoROM cartridge | a program on such a board that reads all addresses of banks `$60-$6F` and `$E0-$EF` |
+| Which write turns on the SPC7110's data port, and how long the chip takes for anything | a program on a console, in a cartridge with the chip |
+| Why *Star Fox* and *Vortex* show more pictures when reading the Super FX's lower status byte ends its interrupt | nothing in the documents says so. The first difference between the two runs of one of these games should be found |
+| Whether the boot program clears the direct page before `$FFC9` or after it | a program on a console that fills the direct page, jumps to `$FFC9`, and looks at it after the next upload. A short log of where the console's program goes would be enough too |
 
 ## How to check it, or do it again
 

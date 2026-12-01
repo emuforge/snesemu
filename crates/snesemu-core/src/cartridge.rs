@@ -16,7 +16,11 @@
 //! - **A ROM whose size is three parts or more,** such as 4 + 2 + 1: each rest repeats in the same
 //!   way. The documents say that it is padded first, and differ on how.
 //!
-//! Chips in cartridges and ExLoROM, for which the documents have no map, are not there yet.
+//! - **A slot for a data pack** is always empty. fullsnes has the map of such cartridges with 3 MB
+//!   ([`Map::SlotLoRom`]).
+//!
+//! [`chip`] finds the chip, and `chip.rs` joins it. Those that are not there are refused. ExLoROM is
+//! not there either, as the documents have no map for it.
 
 use std::fmt;
 

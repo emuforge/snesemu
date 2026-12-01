@@ -35,15 +35,18 @@ guesses.
 - **The bitmap** shows BW-RAM as one dot for each address. A dot has 4 bits, or 2 if bit 7 of `$223F` is set.
   The lowest bits are the leftmost dot. So the SA-1's program can change a single dot without touching its
   neighbours. That the other bits of a byte read as 0 is a guess.
-- **Banks `$50-$5F` and `$70-$7D`** have nothing for the SA-1, and `$60-$6F` nothing for the main processor.
-  Its documents also have nothing for the main processor in `$50-$7D`. The core shows the cartridge's own
-  LoROM map there: the ROM, and the RAM in the lower halves of `$70-$7D`. No document says that.
+- **Banks `$50-$5F` and `$70-$7D`** have nothing for the SA-1, and `$50-$7D` has nothing for the main
+  processor, where it is open bus.
 
-**What each one may write** is in registers for each side. `$2228` protects a first part of BW-RAM. `$2226`
-and `$2227` turn on writes to it, for the main processor and the SA-1. `$2229` and `$222A` have a bit for each
-256 bytes of I-RAM. **Documents differ on what that bit means.** Here, as in fullsnes, a 1 allows writes. That
-`$2226` and `$2227` only matter for the protected part is a guess. Protection is only for the processors, and
-not for DMA, which is a guess.
+**What each one may write** is in registers for each side. `$2228` says how large the first part of BW-RAM is
+that can be protected. `$2226` (SBWE, for the main processor) and `$2227` (CBWE, for the SA-1) turn on
+writes to it. **It is only protected while both are off.** fullsnes says only of a part of this that it is "probably" so. If
+each register is only for its own processor, [Kirby's Dream Land 3 does not go
+on](../how-it-was-made.md#bw-ram). That they only matter for the protected part is a guess.
+
+`$2229` and `$222A` have a bit for each 256 bytes of I-RAM, each for its own side. **Documents differ on what
+that bit means.** Here, as in fullsnes, a 1 allows writes. With the other meaning, which the wiki has, many
+games with an SA-1 stop early. Protection is only for the processors, and not for DMA, which is a guess.
 
 Registers only work for their own side, but for `$2231` to `$2237` of the DMA, which both can write. One that
 the other side has reads as nothing is there: open bus for the main processor, and 0 for the SA-1.
@@ -141,7 +144,7 @@ The main processor has turned on the IRQ from the SA-1 in SIE:
 | 4 | | does its job, and writes the result into BW-RAM |
 | 5 | | writes `$82` to `$2209` (SCNT): an IRQ, with the message 2. **That is the write that the main processor sees at its exact clock** |
 | 6 | The bus looked at the chip when it could be ready at the earliest, and now sees its IRQ. The processor enters its IRQ after the instruction that sees it | goes back to its `WAI` |
-| 7 | reads `$4211` (TIMEUP): the chip's IRQ shows there too, but does not end. It reads SFR (`$2300`), finds bit 7 and message 2, and writes `$80` to `$2202` (SIC) | |
+| 7 | reads `$4211` (TIMEUP), and finds that it was not the console's own timer. It reads SFR (`$2300`), finds bit 7 and message 2, and writes `$80` to `$2202` (SIC) | |
 | 8 | reads the result in BW-RAM. Everything that was written before step 5 is there | |
 
 **A chip that could ask for an interrupt any time has to be looked at often.** While its program runs and its
@@ -217,8 +220,7 @@ The guesses above are marked. These are more:
 - **A vector** that a register gives takes the SA-1 one cycle for each byte.
 - **The refresh** of the console does not stop the SA-1.
 
-[Kirby's Dream Land 3 and Dragon Ball Z: Hyper Dimension](../status.md#chips-in-cartridges) stop early, in
-both languages. Why is not known.
+[Status](../status.md#chips-in-cartridges) has the results of all releases that were tried.
 
 Tests run random programs, with random accesses by the main processor, in pieces of any length. They compare
 all of the state, also with the waits run in full, and check that the next event is never too late.

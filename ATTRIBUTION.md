@@ -30,7 +30,8 @@ of these two modes is our own, from fullsnes' description.
 Our thanks to everybody who found out how this console works and wrote it down. The comments of
 each module name what each rule rests on, and where documents differ. The ones that are used the most:
 
-- **fullsnes** by Martin Korth (nocash), <https://problemkaputt.de/fullsnes.htm>: nearly every part.
+- **fullsnes** by Martin Korth (nocash), <https://problemkaputt.de/fullsnes.htm>: nearly every part. **All of the OBC1 and the S-RTC rest on it,**
+  and so do the SPC7110's modes 1 and 2, and the map of cartridges with a slot for a data pack.
 - **The Super Famicom Development Wiki,** <https://wiki.superfamicom.org/>, which is based on
   **anomie's** documents: timing, DMA, the registers, the picture, and the SA-1.
 - **The SNESdev Wiki,** <https://snes.nesdev.org/wiki/>: timing, registers, the sound processor and its
@@ -46,11 +47,14 @@ each module name what each rule rests on, and where documents differ. The ones t
   the chip, <https://wiki.superfamicom.org/s-dd1>. He credits Dark Force, The Dumper and Dejap. And what **Near**
   and **AWJ** measured and concluded about its memory map and its DMA, in the SNESdev forums.
 - **For the SPC7110:** <https://wiki.superfamicom.org/spc7110> by **Dark Force, The Dumper and kammedo**. **Charles
-  MacDonald** looked at its memory map on a console. For its clock, **Epson's** data sheet of the RTC-4513.
+  MacDonald** looked at its memory map on a console. **neviksti** measured how it is read. For its clock,
+  **Epson's** data sheet of the RTC-4513.
 - **For brightness and mosaic:** undisbeliever's and SnesLab's pages on them.
 
 **What games do** is a source too, from outside: where they go back into the sound boot program
-(`crates/snesemu-core/src/boot.rs`), and which register the Super FX's GETBH and GETBL use.
+(`crates/snesemu-core/src/boot.rs`), which register the Super FX's GETBH and GETBL use, what TIMEUP shows,
+when the SA-1's BW-RAM is protected, where the DSP-1 is in large LoROM cartridges, and that the SPC7110's data port gives nothing at first.
+The games with an SPC7110 have a test for the chip. It was run, and only what it read and wrote was looked at.
 
 ## Test data
 
@@ -63,11 +67,13 @@ These are used to test the processors, and are not in this repository:
 
 ## Crates
 
-The tests use `serde` and `serde_json` (MIT or Apache-2.0). The core uses no crate but its own.
+The tests use `serde` and `serde_json` (MIT or Apache-2.0). For savestates, the core uses forge's `forge-state`.
+It uses no other crate that is not its own.
 
 **The app uses [forge](https://github.com/emuforge/forge),** emuforge's shared parts, which is MPL-2.0.
 
 - The menu's font is from `font8x8` by Daniel Hepper, in the public domain.
+- The player's time, for cartridges with a clock, is read with `chrono` (MIT or Apache-2.0).
 - The gamepad mappings that `gilrs` has are from the SDL game controller database.
 - This software is based in part on the work of the Independent JPEG Group (through the
   `jpeg-encoder` crate, which writes screenshots).

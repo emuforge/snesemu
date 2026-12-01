@@ -20,4 +20,6 @@ pages are for people who build it and work on it, and for those who want to know
   - [The picture](hw/picture.md)
   - [Sound](hw/sound.md), with the boot program
   - [Cartridges](hw/cartridges.md), and [controllers](hw/controllers.md)
-  - [The Cx4](hw/cx4.md), the [Super FX](hw/super-fx.md), the [SA-1](hw/sa-1.md) and the [DSP-1](hw/dsp-1.md)
+  - [The Cx4](hw/cx4.md), the [Super FX](hw/super-fx.md), the [SA-1](hw/sa-1.md), the [DSP-1](hw/dsp-1.md), the
+    [S-DD1](hw/s-dd1.md), the [SPC7110](hw/spc7110.md) with its clock, and the [OBC1 and the
+    S-RTC](hw/obc1-and-s-rtc.md)

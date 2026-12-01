@@ -14,8 +14,9 @@
 //! | `pixels.rs` | **Our own,** from fullsnes: all of modes 1 and 2 but the coder |
 //!
 //! No other mode is known. With one, a game gets zeros, and [`Spc7110::missing`] counts it, for
-//! the core to report. fullsnes' example is right in all three modes. **They were not tested with
-//! games** here, and `src/tests.rs` says what the tests cannot show.
+//! the core to report. fullsnes' example is right in all three modes. Games' own
+//! self-test says that the chip is right, and two games show menus (docs/hw/spc7110.md).
+//! `src/tests.rs` says what the tests cannot show.
 //!
 //! # Time
 //!

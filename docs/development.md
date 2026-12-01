@@ -69,12 +69,23 @@ SNES_TESTS=/path/to/TESTS cargo test --release -p snes-spc700 --locked --test si
 All other tests need nothing. A test that needs a game of yours would also pass with a note when it is not
 there. There is none yet.
 
+## Many games without a window
+
+[The lab](https://github.com/emuforge/snesemu/blob/main/apps/snesemu-lab/README.md) runs your own games without a window and says
+what each one did. It starts each one with an empty save. So the games with an [SPC7110](hw/spc7110.md#the-games-own-test) show their chip's test there,
+and not the game.
+
 ## After a change to a part
 
+- **Savestates are part of each part.** When something new is kept, add it to the part's `state`. Tests of the layouts
+  then fail. Until a build with savestates is published, record the new numbers. After that, give the section a new version, and still read the one before. The random tests that
+  save, load and damage states are in `crates/snesemu-core/src/console/tests.rs`. They have a program for each kind of cartridge, so
+  a new chip needs one there.
 - **The exact way and the fast way have to agree.** These tests compare them: `crates/snes-ppu/tests/same.rs`,
   `crates/snes-dsp/src/tests.rs`, `tests/same.rs` in the Cx4 and the Super FX, `src/tests.rs` in the SA-1, and
   the tests in `sound.rs` and `sound/timer.rs` of the core. To see both in a game, `Console::set_exact` turns
   on the exact picture.
+- **A clock gets its time from outside.** Tests and tools use `Settings::time`. With the same time, all is the same again.
 - **The times of the bus and DMA** are in `crates/snesemu-core/src/bus/tests.rs`. They come from documents. If
   one fails, look in the document before changing the number.
 - `examples/speed.rs` in some crates, and `examples/frame_time.rs` of the picture, time a part alone, with

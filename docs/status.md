@@ -10,33 +10,65 @@ game was played to its end, and nothing was compared with a console.
 | Main processor (65C816) | All instructions. SingleStepTests' 5,080,400 cases agree in each cycle. These are not measurements of a chip. **Open:** in emulation mode, documents differ on whether the second byte of a `(d,X)` pointer wraps in its page. Here it does not, and 264 of the cases depend on it |
 | Sound processor (SPC700) | All instructions, and it can stop after any cycle. SingleStepTests' 256,000 cases come from another emulator. 249,000 agree as they are. In the 7,000 of the `[dp]+Y` loads, the wait is at another cycle: here it is where Bleakley's table has it, and the test moves it. How `DIV` overflows rests only on these cases: of 120 ways that were tried, one agrees with all 1,000 of its cases |
 | S-DSP | All voices, the echo, noise and envelopes, with each register in its documented step. **The table for interpolation is an approximation** (a B-spline), as no exact description was used. It can be heard in principle |
-| Sound boot program | Ours. Games go back into it at `$FFC0`, `$FFC2` and `$FFC9`, and all three work |
-| Picture | All modes, objects, windows, colour math, mosaic, high resolution and interlace. In 22,500 frames of 15 games, whole lines gave the same picture as dot by dot. Changes in the middle of a line take effect at the dot that comes out, which is a guess for backgrounds |
+| Sound boot program | Ours. Games go back into it at `$FFC0`, `$FFC2` and `$FFC9`, and all three work. That it does not clear the direct page from `$FFC9` on is a guess |
+| Picture | All modes, objects, windows, colour math, mosaic, high resolution and interlace. In 255 games, also all with a chip that is there, whole lines gave the same picture as dot by dot, and the same sound and memory, for 1,500 frames each (`2dc121c`). Changes in the middle of a line take effect at the dot that comes out, which is a guess for backgrounds |
 | DMA, HDMA, interrupts, timing | There, with tests from the documents' times. `bus.rs` and `dma.rs` list what is a guess |
-| Cartridges | LoROM, HiROM and ExHiROM with save memory, chosen without a list of games. Where boards have their save memory is a guess. ExLoROM, and 3 MB games with a slot for a data pack, are not there |
+| Cartridges | LoROM, HiROM and ExHiROM with save memory, and LoROM with 3 MB and a slot for a data pack, chosen without a list of games. Where boards have their save memory is a guess. **The slot is always empty.** ExLoROM is not there |
+| Savestates | All of the console and each chip. Tests compare consoles that go on from one with ones that were never saved. They were tried with one game, in the app |
 | Controllers | Two pads. Multitap, mouse and light guns are not there |
 
 ## Chips in cartridges
 
 | Chip | State |
 |---|---|
-| Cx4 | Both games ran for 90 seconds, in all 12 releases that were tried, without an instruction that it does not know. Pictures of both look right |
-| Super FX | 27 of 30 releases that were tried show changing pictures. Stunt Race FX (in both releases) and Wild Trax stop early. GETBH and GETBL keep the other byte of Sreg, where fullsnes has Dreg: four games need this. Its times are partly guesses |
-| SA-1 | 46 of 50 releases that were tried show changing pictures and make sound. Kirby's Dream Land 3 (in both languages) stays white. Dragon Ball Z: Hyper Dimension (in both languages) stays on its title. How its processors wait for each other is a guess |
-| DSP-1 | Not joined to the core. Its crate has the eight commands that are described in public, and two that are guesses. **The four for the ground in mode 7 are missing** |
-| DSP-2 to DSP-4, ST010, ST011, ST018, S-DD1, SPC7110, OBC1, clocks | Not there |
+| Cx4 | All 12 releases that were tried show changing pictures, for 2,400 frames (`362375d`). In earlier runs of 90 seconds, no instruction came that it does not know. Pictures of both games look right |
+| Super FX | All 30 releases that were tried show changing pictures (`362375d`). Stunt Race FX (two releases) and Wild Trax go on since [TIMEUP](how-it-was-made.md#timeup-and-the-cartridges-line) shows only the console's own timer. GETBH and GETBL keep the other byte of Sreg, where fullsnes has Dreg: four games need this. Its times are partly guesses |
+| SA-1 | All 50 releases that were tried show changing pictures (`362375d`). Kirby's Dream Land 3 (in both languages) goes on since [BW-RAM](how-it-was-made.md#bw-ram) is only protected while both sides have their writes off. Dragon Ball Z: Hyper Dimension shows few pictures with the script's presses, [and more without them](how-it-was-made.md#when-the-script-is-the-cause). **The SA-1 never waits for the main processor:** the core does not tell it when that uses the same memory. How long its other waits are is partly a guess |
+| DSP-1 | **In part.** It has the eight commands that are described in public. **The four for the ground in mode 7 are missing,** and so are 17 others with a name. Of 28 releases, 28 showed more than 10 different pictures. 4 sent nothing that is missing or unknown in 2,400 frames, and 3 only sent one unknown byte (`9b6b373`). [The page](hw/dsp-1.md#what-games-send) has what the others are missing. Its times on PAL are worked out with the NTSC clock |
+| DSP-2, DSP-3 | Not there. *Dungeon Master* and *SD Gundam GX* are refused |
+| DSP-4 | Not there. The header does not tell it from a DSP-1, so *Top Gear 3000* is run with one. All three releases stay at their first picture |
+| S-DD1 | All 5 releases that were tried show changing pictures and make sound (`6ac98a1`). Pictures of both games look right, small. Its speed, and how it sees a DMA, are guesses in part |
+| SPC7110, RTC-4513 | [The games' own test](hw/spc7110.md#the-games-own-test) says that all is right, also the save memory and the clock after being off, in all 5 files (`6ac98a1`). **With an empty save memory, that test comes first,** and the console has to be turned off and on twice. Then two of the games come to their menus, and *Tengai Makyou Zero* (three files) asks for the date and the time. Nothing after that was seen. How many bytes are skipped in modes 1 and 2 is partly a guess. If a game shows wrong tiles, that is the first thing to look at |
+| OBC1 | Both releases show changing pictures and make sound (`2dc121c`). **The game needs a Super Scope,** which is not there |
+| S-RTC | The one release that was tried asks for the date and the time (`2dc121c`). Nothing after that was seen. What most of its bytes mean is not known |
+| ST010, ST011, ST018 | Not there. They run a program of their maker's. What is public is not enough for the ST010, and there is no description of the other two |
+
+Unless something else is said, each ran for 2,400 frames (40 to 48 seconds, depending on the console) with simple presses. The OBC1 and the S-RTC had 3,600.
+"Changing pictures" is more than 10 different ones, and for the Cx4, the Super FX and the SA-1 more than 60, but for Dragon Ball Z: Hyper Dimension, which showed 48 in two releases.
 
 ## In games
 
-Two random samples of 240 retail files without a chip ran for 2,400 frames each (40 to 48 seconds, depending on the
-console), with simple presses. 236 and 238 showed more than 10 different pictures, and none crashed. The pictures of
-the first sample were looked at, small. **That they start and draw does not say that they can be played.**
+Two random samples of 240 retail files without a chip ran for 2,400 frames each, with simple presses. 236 and 238 showed
+more than 10 different pictures, and none crashed. The second run of both, after the fixes to TIMEUP and the sound's timers
+(`362375d`), gave the same numbers. 32 and 27 files had slightly different counts then. In none of them was the number of pictures or of frames
+with sound more than 20% lower. Nobody looked into the rest. The pictures of the first sample were looked at once, small, in an earlier run.
+**That they start and draw does not say that they can be played.**
+
+**The ones that did not get that far:**
+
+- The XBAND's modem and the game for Super Game Boy 2 are not there.
+- *Derby Stallion 96* and *Sound Novel Tsukuru* are in both samples. They go on since `2dc121c`, [with their own
+  map](hw/cartridges.md#what-is-where). The samples were not run again after that.
+
+**These were seen, and not looked into:**
+
+- *Emit Vol. 2* and *Daibakushou Jinsei Gekijou: Ooedo Nikki* make no sound in 2,400 frames.
+- *Kawa no Nushi Tsuri 2* showed only 15 different pictures in 3,600 frames, in an earlier build.
+- *Star Fox* and *Vortex* show many more pictures if reading the lower byte of the Super FX's status also ends its interrupt. **No document
+  says that, so it is not done.**
 
 ## The app
 
-It runs games, in a window, with sound, gamepads and the menu. **Savestates are not there yet:**
-saving one writes an empty file, and loading says that there are none. A game's own saves are
-joined, but were not tested in the app.
+It runs games, in a window, with sound, gamepads and the menu. It has savestates, a game's own saves and the clock's time
+from the computer. **Nobody has played a game in it, or listened to its sound.**
+
+Its Linux packages (`2dc121c`) start on AlmaLinux 8 and Debian. Their app was driven with real key presses, on a hidden screen
+without a window manager: the menu, saving and loading a state, loading it again after a restart, fast forward, a screenshot
+and Quit, which asks first. A damaged state, a file that is no game and a game with a chip that is not there
+were handled, each with the reason. *Tengai Makyou Zero* went through
+[its own test](hw/spc7110.md#how-to-see-it) over three starts of the app, up to its title. Star Fox ran for 1,200 frames in 20.03
+seconds, with none late and no gap in the sound. **Not tried:** gamepads, whether fullscreen fills the screen, changing the
+controls, Wayland, and most of the settings.
 
 ## Speed
 
@@ -52,7 +84,7 @@ and what is missing here. Take a row out when a test shows that it is kept.
 | | Missing |
 |---|---|
 | 1, 2 | emuforge's interface, the C API, `--core` and libretro. There is only the standalone mode |
-| 5 | savestates, and rewind |
-| 6 | savestates |
+| 5 | rewind |
+| 6 | savestates are there, with tests with random programs. With games, only one was tried |
 | 8 | the standard for its speed |
-| 9 | the lab, and the public record of what games do |
+| 9 | the lab is there. Nothing is published yet |

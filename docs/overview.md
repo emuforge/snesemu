@@ -1,8 +1,10 @@
 # Super Nintendo Entertainment System games
 
 snesemu runs most of the Super Nintendo games that were tried, from `.sfc` and `.smc` files and from ZIPs. It needs no
-BIOS, boot ROM or other file. **It is new:** nobody has played a game to its end, and there are no
-savestates yet. [Status](status.md) says what works, and what does not.
+BIOS, boot ROM or other file. Eight kinds of chips in cartridges are there: the Super FX, the SA-1, the Cx4, the S-DD1, the
+SPC7110, the OBC1 and the S-RTC, and a part of the DSP-1. **It is new:** nobody has played a game to its end, or listened to its
+sound. Games that use the DSP-1 for their ground, such as Super Mario Kart, have no right ground yet.
+[Status](status.md) says what works, and what does not.
 
 ## Where it comes from
 
@@ -37,6 +39,11 @@ It has no base, so all of it is ours. Some of what it does:
 
 - **Its own boot program for the sound processor,** found from what games do with it. No file of the
   console maker is in it ([how it was found](https://github.com/emuforge/snesemu/blob/main/crates/snesemu-core/src/boot.rs)).
-- **Our own Cx4, Super FX and SA-1,** for cartridges with those chips.
+- **Our own chips for cartridges:** the [Super FX](hw/super-fx.md), the [SA-1](hw/sa-1.md), the [Cx4](hw/cx4.md), the
+  [S-DD1](hw/s-dd1.md), the [OBC1 and the S-RTC](hw/obc1-and-s-rtc.md), part of the [DSP-1](hw/dsp-1.md), and the
+  [SPC7110](hw/spc7110.md), whose decompression is ported in part.
+- **Games that check a chip for us.** The games with an SPC7110 test their chip themselves when their save is empty. They found a mistake,
+  and now say that all is right, also what the battery keeps, with the clock ([how](how-it-was-made.md#a-chip-that-tests-itself)).
+- **Clocks in cartridges** that go on while the console is off ([how](hw/cartridges.md#a-battery-with-a-clock)).
 - **It does nothing until something can tell.** The picture and the sound side catch up
   in one go ([how](architecture.md#doing-nothing)).

@@ -23,14 +23,16 @@
 //! - **How long it takes before $AA and $BB are there** is not documented either. Here it is how long
 //!   the program below takes.
 //! - **Games go back into it at three places,** to upload again. Of 3,093 retail files that were run for
-//!   2,400 frames, with simple presses, 388 did. What was looked at is where they enter it, and the
-//!   registers then. Where they go:
+//!   2,400 frames, with simple presses, 388 did, and six of them at both $FFC0 and $FFC2. What was looked
+//!   at is where they enter it, and the registers then. Where they go:
 //!   - $FFC0, in 375 files. The documents say this too.
 //!   - $FFC2, in 9 files of 6 games. They all have $EF in X, so the two bytes before it load that.
 //!   - $FFC9, in 10 files of 6 games, such as ESPN Baseball Tonight and Young Merlin. Their stack pointer is $FB.
 //!     ESPN Baseball Tonight then uploads a `ret` and starts it, to return to where it was. So from there on the
-//!     stack pointer must not change. Its ready signal came too early for the direct page to have been
-//!     cleared. All of the setup has to be in the 9 bytes before that.
+//!     stack pointer must not change, and it is set in the 9 bytes before that. **That the direct page is
+//!     cleared there too, and not after it, is a guess.** No game that was looked at shows it: in the
+//!     log of both sides' ports, $AA and $BB came soon after $FFC9, but they came from this program's own
+//!     first version, which was entered in the middle of its setup there.
 //! - P was clear each time. From $FFC9 on, it is cleared all the same, as the ports are in $00xx. Clearing the
 //!   direct page needs it clear before.
 //! - Bytes are stored with normal writes, so a block can also be for the ports, as for $F2 and $F3.

@@ -167,8 +167,9 @@ There is also none for HTIME 153 in the last line of a frame, or in the line wit
 
 **The IRQ stays until it is acknowledged.** TIMEUP (`$4211`) has its flag in bit 7, and reading it clears the
 flag. **A read in the first 4 clocks after it was set does not clear it.** The documents say 4 to 8, so the 4
-is a guess. A chip in the cartridge uses the same line. TIMEUP shows that too, but only the chip's own
-register can end it.
+is a guess. A chip in the cartridge uses the same line, but **TIMEUP shows only the console's own timer.**
+"Timing" in the Super Famicom Development Wiki says that it shows the cartridge's line too, without clearing it. [Games show
+otherwise](../how-it-was-made.md#timeup-and-the-cartridges-line). Only the chip's own register can end its interrupt.
 
 ### For example: an IRQ in line 100
 

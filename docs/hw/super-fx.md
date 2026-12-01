@@ -121,9 +121,7 @@ found](../how-it-was-made.md#getbh-and-getbl) has the rest.
 | the rest | nothing | nothing |
 
 **Both maps in the same ROM are the same bytes.** Bank `$40` has what banks `$00` and `$01` have in their
-upper halves. "Nothing" is what fullsnes has for known cartridges. The core shows the cartridge's LoROM map
-there. So banks `$72-$7D` have the RAM, and with a GSU-2, banks `$80-$FF` have the ROM and the RAM too.
-Whether the chip has them does not count there. No document says any of that.
+upper halves. "Nothing" is what fullsnes has for known cartridges, and it is open bus.
 
 | Register | Name | |
 |---|---|---|
@@ -158,7 +156,7 @@ all it needs, and one that has begun when a bit is cleared still ends. This is a
 the cache that does not need the memory runs on.
 
 **The interrupt** comes when `STOP` ends, unless bit 7 of CFGR keeps it off. It stays until `$3031` is read.
-TIMEUP (`$4211`) shows it too, and does not end it.
+TIMEUP (`$4211`) [does not show it](../how-it-was-made.md#timeup-and-the-cartridges-line), and does not end it.
 
 **When the core runs the chip:** before its registers are used, before the ROM or the RAM that it has at that
 time is used, when it could next stop, and at the end of the frame. As any instruction can be followed by
@@ -201,7 +199,8 @@ Each module marks its guesses. These matter the most:
   reads when `CACHE` follows closely after a change of R14. fullsnes says that these exist, and not exactly
   when. BRAMR is for a second RAM for saves. No known cartridge has one, so it does nothing.
 
-**Stunt Race FX and Wild Trax stop early.** Why is not known ([Status](../status.md#chips-in-cartridges)).
+Stunt Race FX and Wild Trax only go on because [TIMEUP](../how-it-was-made.md#timeup-and-the-cartridges-line) does not
+show the chip's interrupt. [Status](../status.md#chips-in-cartridges) has the results of all releases that were tried.
 
 The instructions are tested with values that were worked out by hand from fullsnes' descriptions. `PLOT` and
 `RPIX` are compared with a second version in the tests, which puts one pixel at a time into the tiles from

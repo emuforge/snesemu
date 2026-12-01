@@ -143,7 +143,7 @@ interrupt:
 | 3 | writes `$00` to `$7F47`, the bank of where to | **starts the DMA,** in the next of its cycles. It has the cartridge now, and its RAM is hidden |
 | 4 | goes on in main memory. In the ROM, it would read 0 as its next instruction | copies a byte from the ROM to its RAM in each 4 cycles: one, and 3 waitstates |
 | 5 | | after 64 cycles, which is 3.2 µs, it has nothing left to do. It gives the cartridge back, **and its interrupt begins.** The bus knew this time as the chip's next event. In a test, this is 69 master clocks after step 3 |
-| 6 | enters its IRQ after the instruction that sees it. Its program reads TIMEUP (`$4211`), which shows the interrupt too, but does not end it. It writes 1 to `$7F51` | the interrupt ends |
+| 6 | enters its IRQ after the instruction that sees it. Its program reads TIMEUP (`$4211`), finds that it was not the console's own timer, and writes 1 to `$7F51` | the interrupt ends |
 
 The 16 bytes are now at `$6000`. A program that is started through `$7F4F` ends in the same way.
 

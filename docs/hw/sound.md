@@ -100,7 +100,10 @@ effect. For example, most instructions that store a byte first read its address.
 
 Each timer has three stages (`sound/timer.rs`):
 
-1. **A divider,** which always runs, since the console was turned on. A reset does not set it back.
+1. **A divider,** which always runs, since the console was turned on. A reset does not set it back. **It has
+   the same start as the [S-DSP's steps](#the-s-dsp):** timer 2's comes round in steps 0 and 16, and that of the
+   others in step 0 of every fourth sample. A test reads each timer one cycle later each time, and looks for
+   the step in which it first counted.
 2. **A count,** which goes up by 1 each time that the divider comes round, while the timer is on and TEST lets
    it run. When it reaches the target, it starts at 0.
 3. **The output** goes up by 1 when that happens. It has 4 bits, so after 15 comes 0. A program that does not
@@ -156,7 +159,7 @@ address at which the sound processor entered `$FFC0` to `$FFFF`, with its regist
 |---|---|---|---|
 | `$FFC0` | 375 | the start, as the documents say | it loads `$EF` into X |
 | `$FFC2` | 9, of 6 games | X is always `$EF` | so the two bytes before this load X. From here on, it sets the stack pointer to X, and clears the direct page |
-| `$FFC9` | 10, of 6 games, such as *ESPN Baseball Tonight* and *Young Merlin* | the stack pointer is `$FB`. *ESPN Baseball Tonight* uploads one `ret` instruction and starts it, to get back to where it was | so the stack and the direct page are set up in the 9 bytes before this. From here on, it clears the P flag, shows `$AA` and `$BB`, and waits for `$CC` |
+| `$FFC9` | 10, of 6 games, such as *ESPN Baseball Tonight* and *Young Merlin* | the stack pointer is `$FB`. *ESPN Baseball Tonight* uploads one `ret` instruction and starts it, to get back to where it was | so the stack is set up in the 9 bytes before this. That the direct page is cleared there too is a guess. From here on, it clears the P flag, shows `$AA` and `$BB`, and waits for `$CC` |
 
 Six files use both `$FFC2` and `$FFC0`. P was clear each time. `boot.rs` has tests for all three places. They
 check that the stack and the direct page stay as they are from `$FFC9` on, and that the `ret` gets back. [How
@@ -306,9 +309,8 @@ the table, only the function that makes it has to change.
 - **The interpolation** keeps the width that fullsnes has for each number. anomie's document can give another
   lowest bit.
 - **Key on** clears the level that bent increase compares.
-- **Where it starts:** it starts with step 0, and KON and KOFF are first loaded in the second sample. `lib.rs`
-  says that the timers should start with it, so that timer 2 counts in steps 0 and 16. **In the core, it
-  counts in steps 15 and 31,** which is one cycle off. The first two timers are off by as much.
+- **Where it starts:** it starts with step 0, and KON and KOFF are first loaded in the second sample, 62 and
+  126 cycles after a count of the first two timers' dividers. That is the more frequent of the two ways in which the chip starts.
 
 The S-DSP also has a way to do many samples at once, and one to say which pages of memory it could use until
 then. Tests compare both with single steps. The core does not use them yet
