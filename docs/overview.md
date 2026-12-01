@@ -51,4 +51,6 @@ It has no base, so all of it is ours. Some of what it does:
   and now say that all is right, also what the battery keeps, with the clock ([how](how-it-was-made.md#a-chip-that-tests-itself)).
 - **Clocks in cartridges** that go on while the console is off ([how](hw/cartridges.md#a-battery-with-a-clock)).
 - **It does nothing until something can tell.** The picture, the sound and the chips in cartridges catch up in one go, lines that did
-  not change are not drawn again, and waits are passed. [Performance](performance.md) explains each change.
+  not change are not drawn again, and waits are passed. **In 11 games, the core takes about half the time that it took before this work,** with the same memory, pictures, sound and
+  savestates in all 729,000 frames that were compared. These were parts of 295 games, and not whole ones. [Performance](performance.md)
+  has each change, [the times](performance.md#how-much-faster-it-is) and [what was checked](performance.md#what-was-checked).

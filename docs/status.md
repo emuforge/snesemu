@@ -84,7 +84,8 @@ controls, Wayland, and most of the settings.
 
 ## Speed
 
-[Performance](performance.md) says what is done, what was measured and checked, and what did not help. The frames of
+**In 11 games, the core takes about half the time that it took before the speed work.** [Performance](performance.md) says what is
+done, what was measured and checked, and what did not help. The frames of
 parts of 295 games were the same as in the build from before this work. **Whole games were not compared,** and nobody has listened to the new sound.
 Frames without a picture or sound are not used by the core yet.
 

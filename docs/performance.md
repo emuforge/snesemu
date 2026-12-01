@@ -92,6 +92,50 @@ sound, and the savestate. Each run started when the console was turned on, and h
 **These are parts of games, and not whole ones,** and games use little of what a console can do. So what is found
 ahead has tests of its own, as the tables above say.
 
+## How much faster it is
+
+**Both tables compare snesemu only with its own older build:** `4d88581`, from before all of this work, and the
+code of `9f18482`, which has all of it. Both ran on the same computer, with an AMD Ryzen 9 5950X, Linux and the `powersave` governor.
+
+### The core, for each frame
+
+| Game | Has | `4d88581` | `9f18482` | Now takes |
+|---|---|---|---|---|
+| Mega Man X2 (USA) | Cx4 | 0.95 ms | 0.32 ms | 34% |
+| Super Ghouls 'N Ghosts (Europe) | | 0.72 ms | 0.31 ms | 44% |
+| Doom (USA) | Super FX | 2.21 ms | 0.97 ms | 44% |
+| Contra III: The Alien Wars (USA) | | 0.73 ms | 0.33 ms | 46% |
+| Kirby Super Star (USA) | SA-1 | 1.91 ms | 0.93 ms | 49% |
+| Donkey Kong Country (USA) | | 0.63 ms | 0.31 ms | 50% |
+| Aladdin (USA) | | 0.71 ms | 0.35 ms | 50% |
+| Star Fox (USA) | Super FX | 1.91 ms | 0.99 ms | 52% |
+| Super Castlevania IV (USA) | | 0.61 ms | 0.32 ms | 52% |
+| Earthworm Jim (USA) | | 0.84 ms | 0.49 ms | 59% |
+| F-Zero (USA) | mode 7 | 0.79 ms | 0.50 ms | 64% |
+
+**The geometric mean is 49% of the time, so the core is about twice as fast in these games.** It is the CPU time that
+one CPU core takes for a frame, on average over 1,200 frames from frame 2,400 on (600 from frame 3,000 in *Star Fox*). `snesemu-dev` presses
+the same buttons in both builds. Pictures from these frames were looked at: they are from play, or from scenes that move.
+Forge's `builds.py times --quiet` ran both builds in turns, and ran again what other work on the computer disturbed. The
+lowest of three rounds counts. A copy of the new build was timed against itself first: they differed by 0.1% on average, and by 2% at most. In each
+game, main memory and what the battery keeps were the same in both builds at the end.
+
+### The whole app
+
+| Game | `4d88581` | `9f18482` |
+|---|---|---|
+| Donkey Kong Country (USA) | 9.8% | 5.7% |
+| Super Castlevania IV (USA) | 8.9% | 5.9% |
+| Star Fox (USA) | 18.9% | 13.0% |
+
+**This is how much of one CPU core the app needs at the game's normal speed,** with all of its threads, its window and its
+sound. Each number is **one measurement of 15 seconds,** eight seconds after the start, in the games' intros and
+demos, with no buttons. A picture from each run was looked at: both builds show the same scene. It was a Wayland desktop
+with KDE. Other work ran on the computer, and nothing was run again because of it, so small differences mean nothing.
+What the desktop itself needs to show the window is not in it. The app woke up about 650 times a second in both builds, which was not looked into.
+
+**Neither table is a promise for another game or computer.** They are a few games, and parts of them.
+
 ## What was tried and is not here
 
 - **All of an instruction's bytes read ahead,** for the main processor: up to 2% fewer instructions without a chip.
