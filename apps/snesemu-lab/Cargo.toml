@@ -18,4 +18,5 @@ forge-app = { git = "https://github.com/emuforge/forge", rev = "3de3701a003746c8
 # The whole lab of a stepped console.
 forge-sweep = { git = "https://github.com/emuforge/forge", rev = "3de3701a003746c8b8794ab3cd36033c9907e436" }
 snes-65816 = { path = "../../crates/snes-65816" }
+snes-nec-gpl.workspace = true
 snesemu-core = { path = "../../crates/snesemu-core" }

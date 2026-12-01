@@ -2,16 +2,18 @@
 
 In a first test of 3,037 releases, 3,024 showed a picture. In 854 of them, an agent also saw that the game itself was running and answered
 the directions. **This does not say that they can be played to the end.** snesemu opens `.sfc` and `.smc` files, also in ZIPs. It needs no
-BIOS, boot ROM or other file. Eight kinds of chips in cartridges are there: the Super FX, the SA-1, the Cx4, the S-DD1, the
-SPC7110, the OBC1 and the S-RTC, and a part of the DSP-1. **It is new:** nobody has played a game to its end, or listened to its
-sound. Games that use the DSP-1 for their ground, such as Super Mario Kart, have no right ground yet.
+BIOS, boot ROM or other file. Twelve kinds of chips in cartridges are there: the Super FX, the SA-1, the Cx4, the S-DD1, the
+SPC7110, the OBC1 and the S-RTC, and **since that test, the DSP-1 to DSP-4 and the ST010, which are by StackBlender.** **It is new:** nobody has played a game to its end, or listened to its
+sound. Super Mario Kart and Pilotwings now have their ground.
 [Status](status.md) says what works, and what does not.
 
 ## Where it comes from
 
 snesemu is our own implementation, written from scratch from public documentation and tests. It
 is not a port of another emulator, but for one small part of how the SPC7110 chip decompresses, which is
-neviksti's work. [The credits](../ATTRIBUTION.md) name what it rests on, with
+neviksti's work. **The chips for some games, such as Super Mario Kart, are a port of [StackBlender](https://stackblender.com)'s,**
+and are in a [crate of their own](https://github.com/emuforge/snes-nec-gpl). With them, the packages are GPL-3.0-or-later as a whole, and snesemu's
+own code stays MPL-2.0. [The credits](../ATTRIBUTION.md) name what it rests on, with
 our thanks to the people who found out how this console works and wrote it down.
 
 **These people found out how this console works, and wrote it down for everybody.** They have
@@ -28,6 +30,8 @@ no part in snesemu, and it could not be there without them. Thank you:
 - **neviksti,** for the SPC7110, and for letting everybody use his program. Part of it is ported here, and all three of its modes use that part.
 - **Near and AWJ,** for what they measured and concluded about the S-DD1. **Dark Force, The Dumper, kammedo and
   Charles MacDonald,** for their work on the SPC7110.
+- **StackBlender,** who worked out what the DSP-1 to DSP-4 and the ST010 do, and published it as free software. The ones
+  in snesemu's app are a port of these.
 - **undisbeliever and SnesLab,** for their pages on the picture, and those who made **SingleStepTests,** for the
   cases that both processors are tested with.
 

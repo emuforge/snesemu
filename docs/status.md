@@ -24,14 +24,12 @@ game was played to its end, and nothing was compared with a console.
 | Cx4 | All 12 releases that were tried show changing pictures, for 2,400 frames (`362375d`). In earlier runs of 90 seconds, no instruction came that it does not know. Pictures of both games look right |
 | Super FX | All 30 releases that were tried show changing pictures (`362375d`). Stunt Race FX (two releases) and Wild Trax go on since [TIMEUP](how-it-was-made.md#timeup-and-the-cartridges-line) shows only the console's own timer. GETBH and GETBL keep the other byte of Sreg, where fullsnes has Dreg: four games need this. Its times are partly guesses |
 | SA-1 | All 50 releases that were tried show changing pictures (`362375d`). Kirby's Dream Land 3 (in both languages) goes on since [BW-RAM](how-it-was-made.md#bw-ram) is only protected while both sides have their writes off. Dragon Ball Z: Hyper Dimension shows few pictures with the script's presses, [and more without them](how-it-was-made.md#when-the-script-is-the-cause). **The SA-1 never waits for the main processor:** the core does not tell it when that uses the same memory. How long its other waits are is partly a guess |
-| DSP-1 | **In part.** It has the eight commands that are described in public. **The four for the ground in mode 7 are missing,** and so are 17 others with a name. Of 28 releases, 28 showed more than 10 different pictures. 4 sent nothing that is missing or unknown in 2,400 frames, and 3 only sent one unknown byte (`9b6b373`). [The page](hw/dsp-1.md#what-games-send) has what the others are missing. Its times on PAL are worked out with the NTSC clock |
-| DSP-2, DSP-3, DSP-4 | The core finds out which one a cartridge has ([how](hw/dsp-1.md#which-dsp-it-is)), and refuses it without [another crate](architecture.md#chips-from-another-crate) that has it. Telling a DSP-4 from a DSP-1 is a guess |
+| DSP-1 to DSP-4, ST010 | **The app and the lab have [StackBlender's chips](../ATTRIBUTION.md#the-chips-in-the-apps),** as a Rust port in a crate of its own. [Its README](https://github.com/emuforge/snes-nec-gpl#the-chips) has what is missing or wrong in each. **They were run with all 38 releases that have one** ([results](hw/dsp-1.md#with-stackblenders-chips)): none of the 36 with a DSP used a command that is not known, and both with an ST010 used a port that is not known. All chips answer at once, and how long the real ones take is not there. Telling a DSP-4 from a DSP-1 is a guess. **The core without that crate** has a part of the [DSP-1](hw/dsp-1.md), and refuses the others |
 | S-DD1 | All 5 releases that were tried show changing pictures and make sound (`6ac98a1`). Pictures of both games look right, small. Its speed, and how it sees a DMA, are guesses in part |
 | SPC7110, RTC-4513 | [The games' own test](hw/spc7110.md#the-games-own-test) says that all is right, also the save memory and the clock after being off, in all 5 files (`6ac98a1`). **With an empty save memory, that test comes first,** and the console has to be turned off and on twice. Then two of the games come to their menus, and *Tengai Makyou Zero* (three files) asks for the date and the time. Nothing after that was seen. How many bytes are skipped in modes 1 and 2 is partly a guess. If a game shows wrong tiles, that is the first thing to look at |
 | OBC1 | Both releases show changing pictures and make sound (`2dc121c`). **The game needs a Super Scope,** which is not there |
 | S-RTC | The one release that was tried asks for the date and the time (`2dc121c`). Nothing after that was seen. What most of its bytes mean is not known |
-| ST010 | As the DSP-2. The core keeps its memory with the battery |
-| ST011, ST018 | Not there, and not planned |
+| ST011, ST018 | Not there, and not planned. They have a whole shogi engine of their maker's |
 
 Unless something else is said, each ran for 2,400 frames (40 to 48 seconds, depending on the console) with simple presses. The OBC1 and the S-RTC had 3,600.
 "Changing pictures" is more than 10 different ones, and for the Cx4, the Super FX and the SA-1 more than 60, but for Dragon Ball Z: Hyper Dimension, which showed 48 in two releases.
@@ -58,7 +56,8 @@ of the "in game" ones, chosen at random, and all were of the game. Where it was 
 
 - In this sweep, *Jumpin' Derby* had stripes in the pale parts of its pictures, and most of its text was missing. [Its cause was found
   after it](how-it-was-made.md#a-dma-that-was-cut-off). Since then, its text can be read. The race was not looked at again.
-- The ground is missing in races of *Super Mario Kart* (seen in the European release) and *Battle Racers*. The DSP-1 does not have its commands for that.
+- In this sweep, the ground was missing in races of *Super Mario Kart* (seen in the European release) and *Battle Racers*, as the core's own DSP-1 does not
+  have the commands for it. It is there since the app and the lab have [StackBlender's chips](#chips-in-cartridges). The results are from before that.
 
 **These were seen, and not looked into:**
 

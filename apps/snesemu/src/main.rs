@@ -97,7 +97,8 @@ impl Game {
             _ => None,
         };
         let settings = Settings { video, time: local_time(), ..Settings::default() };
-        let console = Snes::load(game, &settings).map_err(|e| e.to_string())?;
+        let console =
+            Snes::load_with(game, &settings, snes_nec_gpl::chips).map_err(|e| e.to_string())?;
         Ok(Self { console, data: without_copier(game).to_vec() })
     }
 }

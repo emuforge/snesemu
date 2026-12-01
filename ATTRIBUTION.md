@@ -1,7 +1,8 @@
 # Attribution
 
 **snesemu is our own implementation, written from public documentation and tests,** and not a port of
-an emulator. **One small part is ported,** and named below. snesemu is MPL-2.0 (`COPYING`). It is not called a clean
+an emulator. **One small part is ported,** and named below. This code is MPL-2.0 (`COPYING`). The apps also have
+chips under the GPL, by StackBlender, which are [named below](#the-chips-in-the-apps). It is not called a clean
 room: AI agents wrote it with a person, and what
 they learned in their training cannot be ruled out. The way it is made is in
 [the harness](https://github.com/emuforge/harness/blob/main/guides/from-scratch.md).
@@ -11,7 +12,7 @@ problems here, and not to them.
 
 ## Not used
 
-- The source of any other emulator of this console.
+- The source of any other emulator of this console, for the code in this repository. The apps have [chips that are ported](#the-chips-in-the-apps).
 - The console maker's manuals and development kits, which are confidential.
 - The sound processor's boot ROM, the programs and data in cartridges' chips, and
   disassemblies of any of them.
@@ -24,6 +25,19 @@ use** (`crates/snes-spc7110/src/mode0.rs`), are a port of **neviksti's** `Decomp
 used and what came from it are in `crates/snes-spc7110/ATTRIBUTION.md`. It builds on the work of **Andreas
 Naive** and others in that thread. His later files, for modes 1 and 2, were not used. The rest
 of these two modes is our own, from fullsnes' description.
+
+## The chips in the apps
+
+**The DSP-1, DSP-2, DSP-3, DSP-4 and ST010 in the app and the lab are the work of
+[StackBlender](https://stackblender.com).** They are in a crate of its own, [snes-nec-gpl](https://github.com/emuforge/snes-nec-gpl). It
+is a Rust port of StackBlender's C++ chips, copyright StackBlender LLC, under the GNU General Public License, version 3 or
+later. [Its credits](https://github.com/emuforge/snes-nec-gpl/blob/main/ATTRIBUTION.md) name each project and commit, what was changed,
+and what StackBlender says about how the chips were made. It calls that "clean room". We did not check that, and do not call the port one.
+StackBlender has no part in snesemu: please report problems here. Thank you for working out what these chips do, and for publishing it as free software.
+
+**With this crate, what is built from `apps/` is GPL-3.0-or-later as a whole** (`licenses/GPL-3.0.txt`). The code in this repository stays
+MPL-2.0. `crates/` does not depend on that crate. Those who wrote the port did not write code here, and those who write code here do not
+read it. What lies between them is `nec.rs` in the core. The partial DSP-1 in `crates/snes-dsp1` was written before, from public documents.
 
 ## Documentation
 

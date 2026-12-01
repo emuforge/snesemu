@@ -1,7 +1,7 @@
 # cargo-deny policy for the crates this ships: `cargo deny check`.
 #
-# snesemu and forge are MPL-2.0, and nothing under the GPL or LGPL alone is allowed
-# (AGENTS.md). crates.io and emuforge/forge are the only sources, and the RustSec advisories
+# snesemu and forge are MPL-2.0. Of what is under the GPL or LGPL alone, only snes-nec-gpl is
+# allowed, which the owner decided for the apps (AGENTS.md). crates.io and emuforge/forge are the only sources, and the RustSec advisories
 # are enforced.
 
 [graph]
@@ -33,6 +33,8 @@ allow = [
 exceptions = [
     # Parts of it. It asks for the line in ATTRIBUTION.md.
     { allow = ["IJG"], crate = "jpeg-encoder" },
+    # The apps have it, and no crate in crates/ does.
+    { allow = ["GPL-3.0-or-later"], crate = "snes-nec-gpl" },
 ]
 confidence-threshold = 0.8
 
@@ -45,5 +47,8 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# What every emuforge emulator shares, pinned to a commit by its user.
-allow-git = ["https://github.com/emuforge/forge"]
+# What every emuforge emulator shares, and NEC's chips, each pinned to a commit by its user.
+allow-git = [
+    "https://github.com/emuforge/forge",
+    "https://github.com/emuforge/snes-nec-gpl",
+]

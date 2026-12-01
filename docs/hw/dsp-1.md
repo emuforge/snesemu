@@ -6,7 +6,10 @@ Super Mario Kart and Pilotwings have one. Games send it a command with some numb
 command that sends out its data, and not from an emulator. Eight of its commands are described in public. Our
 own program does those with ordinary mathematics.
 
-**It is not enough for games that use the chip for a ground plane in [mode 7](picture.md#mode-7).** The four
+**This page is about our own DSP-1, which the core has by itself. The app and the lab have [StackBlender's
+chips](#with-stackblenders-chips) in its place,** which also draw the ground. They are in [a crate of their own](https://github.com/emuforge/snes-nec-gpl).
+
+**Our own is not enough for games that use the chip for a ground plane in [mode 7](picture.md#mode-7).** The four
 commands for that are missing. The core uses the chip, so these games start, and
 [what they need and do not get](#what-games-send) is below.
 
@@ -110,6 +113,30 @@ fullsnes has a layout for LoROM with 2 MB, but gives the console maker's manual 
 
 So the status is at `$E0:4000`, and the data most likely at `$E0:0000`. **How large each place is, and that it is only in this bank and in
 `$60`, is a guess.** `$FF` is no command that is known. The chip takes it as any unknown one, and all three go on.
+
+## With StackBlender's chips
+
+The app and the lab have the DSP-1 to DSP-4 and the ST010 by **[StackBlender](https://stackblender.com)**, in a Rust port.
+[Its README](https://github.com/emuforge/snes-nec-gpl#the-chips) says how each is used and what is missing. How they work is in that
+crate, and not here, as [the two sides stay apart](../architecture.md#chips-from-another-crate).
+
+All 38 releases with one of these chips were run for 4,800 frames with simple presses, with snes-nec-gpl `c0aa59c` (the code of its first public commit,
+`d607970`, is the same. Only its CI, `Cargo.toml`, `Cargo.lock` and `deny.toml` differ). The core was the one of `ab6d397`. **Each one showed more than 10 different pictures.**
+Pictures of 14 releases with a DSP and of both with an ST010 were looked at, small:
+
+| Game | What was seen |
+|---|---|
+| Super Mario Kart (Europe) | the track, the map from above, and the other seven karts going round it, for 33 seconds. The other two releases stayed where the player chooses a driver, as the script does not go on from there |
+| Pilotwings | a flight over the desert, with the place to land on the horizon |
+| Battle Racers, Suzuka 8 Hours, Final Stretch, Super F1 Circus Gaiden | tracks in races, with the view that each game has |
+| Top Gear 3000 (DSP-4) | the Japanese release came to a race, with the road, mountains, trees and cars. The one for the United States stayed in its menu |
+| Dungeon Master (DSP-2) | the dungeon in three dimensions |
+| SD Gundam GX (DSP-3) | **only its first menu.** So this says nothing about what the chip gives in the game |
+| Exhaust Heat II and F1 ROC II (ST010) | the track in the qualifying round. Once or more, they also used "another port", which is not known. The chip reports it, and what it is was not looked at |
+
+None of the 36 games with a DSP used a command that is not known. The fast picture and the exact one were the same in all 38, with
+the sound, the memory and the processor, for 3,000 frames each. **This does not show that the numbers are right,** or that the
+games can be played. Nobody has played one.
 
 ## What is missing, and why
 

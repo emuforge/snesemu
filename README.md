@@ -16,6 +16,11 @@ is all you need:** snesemu never requires a BIOS, boot ROM or firmware. It is ne
 snesemu builds on the work of others, which `ATTRIBUTION.md` credits. You need your
 own games. None are here, and please do not ask for any.
 
-snesemu's own code is under the Mozilla Public License 2.0 (`COPYING`). It is our own
-implementation, written from public documentation and tests. The app also has
-[forge](https://github.com/emuforge/forge) in it, which is MPL-2.0 too.
+## License
+
+| | |
+|---|---|
+| **The code here** | the Mozilla Public License 2.0 (`COPYING`). It is our own implementation, written from public documentation and tests, but for the small part that is ported. The core and its crates can be used by others under these terms. [forge](https://github.com/emuforge/forge), which the app and the lab also have, is MPL-2.0 too |
+| **The packages, and anything else built from `apps/`** | **the GNU General Public License, version 3 or later, as a whole** (`licenses/GPL-3.0.txt`). They also have [snes-nec-gpl](https://github.com/emuforge/snes-nec-gpl), with the DSP-1 to DSP-4 and the ST010. It is a Rust port of chips by **[StackBlender](https://stackblender.com)**. Super Mario Kart, Pilotwings and others need them. The source of a package is this repository at its commit, with the other sources at the versions in its `Cargo.lock` |
+
+The core does not depend on snes-nec-gpl. Without it, it has only a part of the DSP-1, and refuses games with the others.

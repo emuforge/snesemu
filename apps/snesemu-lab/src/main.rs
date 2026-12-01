@@ -31,7 +31,7 @@ fn identify(path: &Path) -> Result<String, String> {
 
 fn start(path: &Path) -> Result<Box<dyn Machine>, NotStarted> {
     let game = files::read_game(path, GAMES).map_err(|_| NotStarted::File)?;
-    let console = Snes::load(&game, &Settings::default());
+    let console = Snes::load_with(&game, &Settings::default(), snes_nec_gpl::chips);
     Ok(Box::new(Console(console.map_err(|e| NotStarted::Game(e.to_string()))?)))
 }
 

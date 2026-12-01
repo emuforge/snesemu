@@ -2025,6 +2025,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-nec-gpl"
+version = "0.1.0"
+source = "git+https://github.com/emuforge/snes-nec-gpl?rev=d6079703493a37af2ccfc99d7386407e38f383dd#d6079703493a37af2ccfc99d7386407e38f383dd"
+dependencies = [
+ "forge-state",
+ "snesemu-core",
+]
+
+[[package]]
 name = "snes-obc1"
 version = "0.1.0"
 dependencies = [
@@ -2081,6 +2090,7 @@ name = "snesemu"
 version = "0.1.0"
 dependencies = [
  "forge-app",
+ "snes-nec-gpl",
  "snesemu-core",
 ]
 
@@ -2110,6 +2120,7 @@ dependencies = [
  "forge-app",
  "forge-sweep",
  "snes-65816",
+ "snes-nec-gpl",
  "snesemu-core",
 ]
 

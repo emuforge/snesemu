@@ -33,8 +33,8 @@ that every emuforge core has, and emulates the Super Nintendo Entertainment Syst
 | ExLoROM | planned. The documents have no map for it |
 | SA-1, Super FX, Cx4, S-DD1, SPC7110, OBC1 | there. `status.md` has what is a guess, and what was seen |
 | DSP-1 | started: eight commands. Those for the ground in mode 7 are missing, and there is no description of them |
-| DSP-2 to DSP-4 | started: the core's side. [Another crate](architecture.md#chips-from-another-crate) has the chips |
-| ST010 | started: the core's side, with its battery. Another crate has the chip |
+| DSP-2 to DSP-4 | started: in the app and the lab, with [StackBlender's chips](../ATTRIBUTION.md#the-chips-in-the-apps) |
+| ST010 | started: the same, with its battery |
 | ST011 and ST018 | to be surveyed: each runs a whole program for shogi, of which there is no description |
 | Clocks: S-RTC, and the RTC-4513 beside the SPC7110 | there. They go on while the console is off |
 | Super Game Boy, Satellaview, Sufami Turbo | to be surveyed |

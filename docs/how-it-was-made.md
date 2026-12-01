@@ -340,6 +340,39 @@ the two games went from 16 pictures to 737 to 746, and no other SA-1 file change
 from the documents: the RAM is protected only while *both* sides have their writes off. That still has no document and no measurement. It is in the
 real code since `362375d`, with a test that failed before it. There, the two games showed 1,131 and 1,140 pictures in 2,400 frames.
 
+## The chips that came from somebody else
+
+The DSP-1 to DSP-4 and the ST010 run programs of their maker's, and these are never used here. What is public is only enough for
+eight commands of the DSP-1. After the first sweep, *Super Mario Kart* still had no ground, and nine releases were refused for a chip.
+
+The owner found [StackBlender](https://stackblender.com)'s chips, which are under the GPL, version 3 or later, and asked if their
+compiled code could be used while snesemu stays MPL-2.0. **The answer was no for what is built with them, and yes for the source:**
+
+| Question | What was decided |
+|---|---|
+| Is compiled code under another license than its source? | no. A program with GPL code in it is under the GPL as a whole. A plugin that is loaded later does not reliably change that |
+| How can the core stay MPL-2.0? | the chips are a crate in [a repository of its own](https://github.com/emuforge/snes-nec-gpl), which depends on the core. The core never depends on it. Only the app and the lab use it, and so only what is built from them is GPL-3.0-or-later |
+| Who may read StackBlender's code? | one agent, only for this port, after the owner had allowed it. The agent that works on the core did not open it. It only used the port's README, its credits, its manifest and the names of its functions, and its reports say nothing of how the chips work |
+
+**The agent that was to port them first looked at where the code comes from.** Each project says how it was made, and that none of its code
+came from a chip's program or data. The check found no contradiction, but also no records of their measurements. The main agent then held two
+of the five chips back, as the check could not prove what the project says. **That was too much.** The owner pointed out that the
+maintainer clearly says how it was made. A check like this can find a contradiction, but nobody can prove such a
+statement. All five were ported. Where they are from is credited as StackBlender's own statement, and the port is not called a clean room.
+
+**What was tested:**
+
+- **The port against StackBlender's C++,** on random and systematic calls, with resets and savestates in between: 40 million random calls
+  for the DSP-3, 100 million for the ST010, and 400 million for each of the others, and for both revisions of the DSP-1. All gave the same results. This shows that
+  the port is faithful, and not that the chips are like the real ones.
+- **The interface,** with a made-up chip that is in no game: which chip each kind of cartridge has, the registers, the ST010's memory with its battery,
+  savestates, also damaged ones, and that a state only goes into the same version of the same chip.
+- **The games,** all 38 that have one of these chips ([results](hw/dsp-1.md#with-stackblenders-chips)). *Super Mario Kart* and
+  *Pilotwings* have their ground.
+
+**What is still not known:** how exact the chips are where StackBlender's own numbers stop, and what games do that depend on how
+long a chip takes.
+
 ## A DMA that was cut off
 
 Agents who looked at the pictures of the first sweep saw that *Jumpin' Derby* had stripes in its pale parts, and hardly any

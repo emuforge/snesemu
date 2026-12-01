@@ -20,7 +20,13 @@ work together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 - **snesemu is written from scratch,** from public documentation and tests, and is MPL-2.0. **No
   emulator's source is read for it,** whatever its license is. `ATTRIBUTION.md` names what it rests on.
   Only an owner can decide to port a part. Code under the GPL or LGPL never can be.
-- **Nothing under the GPL or LGPL alone is used or ported.** forge is MPL-2.0, so every crate here can use it.
+- **Nothing under the GPL or LGPL alone is used or ported in `crates/`.** forge is MPL-2.0, so every crate here can use it.
+- **The apps also have [snes-nec-gpl](https://github.com/emuforge/snes-nec-gpl),** which is GPL-3.0-or-later and has the DSP-1 to DSP-4 and the
+  ST010. The owner decided this. The packages are GPL-3.0-or-later as a whole, and the source of each crate keeps its
+  license. `crates/` never depends on it. The standard build always has it, and all results and speeds are measured with it.
+  **Who works on code here does not open it,** also when `./harness sync` put it beside this repository. Who works on it writes no code here
+  ([why](https://github.com/emuforge/harness/blob/main/guides/from-scratch.md#a-part-under-the-gpl-in-a-crate-of-its-own)). `nec.rs` is
+  what lies between them. For both sides, it can be read.
 - **No BIOS, boot ROM or firmware is needed, shipped or used in a test.** What the sound
   processor and the cartridges' chips run is replaced by our own code
   ([how](https://github.com/emuforge/harness/blob/main/guides/porting.md#what-the-console-itself-runs)).
