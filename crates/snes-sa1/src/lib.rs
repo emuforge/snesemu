@@ -236,6 +236,12 @@ impl Sa1 {
                         side.direct = 0;
                     }
                 }
+                // All that is due up to the processor's time was done, so the end is later.
+                if let Some(end) = side.chip.dma.stops_until() {
+                    debug_assert!(end > side.chip.clock);
+                    side.chip.clock = end.min(clock);
+                    continue;
+                }
                 match self.cpu.next {
                     Next::Stopped => break,
                     Next::Wait if PASS => {

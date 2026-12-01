@@ -56,7 +56,8 @@ of the "in game" ones, chosen at random, and all were of the game. Where it was 
 
 **These were seen:**
 
-- *Jumpin' Derby* has stripes in the pale parts of its pictures, and most of the text and the horse are missing in a race. Why is not known.
+- In this sweep, *Jumpin' Derby* had stripes in the pale parts of its pictures, and most of its text was missing. [Its cause was found
+  after it](how-it-was-made.md#a-dma-that-was-cut-off). Since then, its text can be read. The race was not looked at again.
 - The ground is missing in races of *Super Mario Kart* (seen in the European release) and *Battle Racers*. The DSP-1 does not have its commands for that.
 
 **These were seen, and not looked into:**

@@ -167,8 +167,9 @@ next time is much later, or never.
   fullsnes' more likely guess, and it is how the console's own timer works. This timer is not tied to the
   picture.
 - **DMA** (`$2230` to `$2239`): copies from the ROM, BW-RAM or I-RAM to I-RAM or BW-RAM. ROM to I-RAM takes 2
-  clocks for each byte, and everything else takes 4. Each byte moves at its own clock, and the SA-1's
-  processor runs on. It sees each byte from that clock on. At the last one, CFR's flag is set.
+  clocks for each byte, and everything else takes 4. Each byte moves at its own clock, and at the last one, CFR's flag
+  is set. **The SA-1's processor stops until a DMA from the ROM is done.** No document says so. [Jumpin' Derby needs
+  it](../how-it-was-made.md#a-dma-that-was-cut-off). Between BW-RAM and I-RAM, it runs on, which is a guess, and sees each byte from its clock on.
 
 ### A bitmap becomes tiles
 

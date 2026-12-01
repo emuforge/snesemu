@@ -184,8 +184,9 @@ fn normal_dma_moves_every_byte_at_its_speed_and_then_sets_its_flag() {
 fn dma_gives_the_sa1_an_interrupt_at_its_end() {
     let mut program = store_all(&[
         (0x220A, 0x20),
-        (0x2230, 0x80),
-        (0x2234, 0xC0),
+        // From BW-RAM. The processor stops for a DMA from the ROM.
+        (0x2230, 0x81),
+        (0x2234, 0x00),
         (0x2238, 0x00),
         (0x2239, 0x01),
         (0x2235, 0x00),
@@ -195,13 +196,71 @@ fn dma_gives_the_sa1_an_interrupt_at_its_end() {
     // LDA $2301, STA $3001, LDA $36FF, STA $3002, STP
     let irq = [0xAD, 0x01, 0x23, 0x8D, 0x01, 0x30, 0xAD, 0xFF, 0x36, 0x8D, 0x02, 0x30, 0xDB];
     let mut machine = Machine::new(&program, &[], &irq);
-    machine.rom[0xFF] = 0x5A;
+    machine.ram = vec![0; 0x4_0000];
+    machine.ram[0xFF] = 0x5A;
     machine.start();
     machine.run_to_stop();
     assert_eq!(machine.read(0x3001), 0x20);
     assert_eq!(machine.read(0x3002), 0x5A);
-    // 256 bytes take 512 clocks, and each pass 18. So the program ran on.
-    assert!((20..30).contains(&machine.read(0x3000)), "{}", machine.read(0x3000));
+    // 256 bytes take 1,024 clocks, and each pass 18. So the program ran on.
+    assert!((50..60).contains(&machine.read(0x3000)), "{}", machine.read(0x3000));
+}
+
+/// What starts a DMA.
+fn start_dma(control: u8, from: u32, to: u32, length: u16) -> Vec<u8> {
+    let ([s0, s1, s2, _], [d0, d1, d2, _]) = (from.to_le_bytes(), to.to_le_bytes());
+    let [l0, l1] = length.to_le_bytes();
+    let mut program = store_all(&[(0x2230, control), (0x2232, s0), (0x2233, s1), (0x2234, s2)]);
+    program.extend(store_all(&[(0x2238, l0), (0x2239, l1), (0x2235, d0), (0x2236, d1)]));
+    program.extend(store_all(&[(0x2237, d2)]));
+    program
+}
+
+/// Jumpin' Derby starts one DMA after another, and turns DMA off right after each start.
+#[test]
+fn the_processor_stops_for_a_dma_from_the_rom_so_that_all_of_its_bytes_move() {
+    let parts =
+        [(0xC1_2345, 0x40_0100, 576), (0x02_A000, 0x40_1000, 320), (0xC1_0000, 0x40_2000, 16)];
+    let mut program = Vec::new();
+    for (from, to, length) in parts {
+        program.extend(start_dma(0x84, from, to, length));
+        program.extend(store_all(&[(0x2230, 0x00)]));
+    }
+    let mut machine = Machine::new(&program, &[], &[]);
+    let mut random = Random(9);
+    for byte in &mut machine.rom[0x8000..] {
+        *byte = random.byte() | 1;
+    }
+    machine.ram = vec![0; 0x4_0000];
+    machine.start();
+    machine.run_to_stop();
+    let mut expected = vec![0; 0x4_0000];
+    for ((_, to, length), from) in parts.into_iter().zip([0x1_2345, 0x1_2000, 0x1_0000]) {
+        let (to, length) = (to as usize & 0x3_FFFF, usize::from(length));
+        expected[to..][..length].copy_from_slice(&machine.rom[from..][..length]);
+    }
+    assert!(machine.ram == expected);
+}
+
+#[test]
+fn the_processor_goes_on_during_a_dma_between_the_memories() {
+    for (control, from, to, stops) in
+        [(0x84, 0xC1_2345, 0x40_0100, true), (0x86, 0x100, 0x40_0100, false)]
+    {
+        let mut program = start_dma(control, from, to, 200);
+        program.extend(store_all(&[(0x3000, 0x77)]));
+        let mut machine = Machine::new(&program, &[], &[]);
+        machine.rom[0x8000..].fill(0x11);
+        machine.ram = vec![0; 0x4_0000];
+        for address in 0x3100..0x3200 {
+            machine.write(address, 0x11);
+        }
+        machine.start();
+        let mark = machine.run_until(|machine| machine.chip.i_ram()[0] == 0x77);
+        let last = machine.ram[0x100 + 199] == 0x11;
+        assert_eq!(last, stops, "{control:02x} at {mark}");
+        machine.run_to_stop();
+    }
 }
 
 #[test]

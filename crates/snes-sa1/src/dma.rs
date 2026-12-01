@@ -2,10 +2,18 @@
 //!
 //! A normal DMA starts with the write of $2236 to I-RAM, or of $2237 to BW-RAM, while DCNT has DMA
 //! on. Each byte moves at its own time, at the documented speeds, and at the last one's time CFR's
-//! flag is set. These are guesses, as it does not say:
+//! flag is set.
 //!
-//! - The SA-1's processor runs on, and the priority bit only changes what its accesses cost
-//!   (`timing.rs`).
+//! **While a DMA from the ROM runs, the SA-1's processor stops.** No document says so, but Jumpin' Derby
+//! needs it. It starts DMAs of up to 576 bytes only 332 clocks after each other, and turns DMA off 8 clocks after each
+//! start. When the processor runs on, most of its letters are missing. When only turning DMA off changes
+//! nothing, some are still broken. Of 50 files with an SA-1, only one other gave another number of pictures, which was one more.
+//!
+//! These are guesses, as fullsnes does not say:
+//!
+//! - The processor also stops for a DMA from the ROM to I-RAM. The game only shows it for BW-RAM.
+//! - In a DMA between BW-RAM and I-RAM, the SA-1's processor runs on. The priority bit only changes what its
+//!   accesses cost (`timing.rs`), and fullsnes says that it is only for these.
 //! - SDA, DDA and DTC themselves do not change. A ROM address is translated once, at the
 //!   start, and then goes on in the ROM. Others wrap at 18 bits (BW-RAM) and 11 bits (I-RAM).
 //! - Write protection does not stop a DMA or a character conversion: it is for the processors.
@@ -95,6 +103,13 @@ pub(crate) struct Dma {
 state_struct!(Dma { control, parameters, source, destination, length, transfer, conversion, rows });
 
 impl Dma {
+    /// Until when the processor stops for a DMA, if it does.
+    #[inline]
+    pub(crate) fn stops_until(&self) -> Option<u64> {
+        let transfer = self.transfer.as_ref().filter(|transfer| transfer.source == End::Rom);
+        transfer.map(Transfer::end)
+    }
+
     /// Whether it can be like this at a time: it was loaded.
     pub(crate) fn is_sane(&self, now: u64) -> bool {
         self.parameters & END == 0
