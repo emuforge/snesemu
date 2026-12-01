@@ -388,11 +388,12 @@ fn running_late_is_the_same_as_clock_by_clock_and_nothing_changes_before_the_nex
 }
 
 #[test]
-fn each_wiring_has_its_registers_where_fullsnes_has_them() {
-    use Wiring::{HiRom00To0F, HiRom00To1F, LoRom20, LoRom30};
+fn each_wiring_has_its_registers_where_they_are_described_or_games_use_them() {
+    use Wiring::{HiRom00To0F, HiRom00To1F, LargeLoRom, LoRom20, LoRom30};
     let wirings = [
         (LoRom30, &[(0x30, 0x3F)][..], [0x8000, 0xBFFF, 0xC000, 0xFFFF]),
         (LoRom20, &[(0x20, 0x3F)][..], [0x8000, 0xBFFF, 0xC000, 0xFFFF]),
+        (LargeLoRom, &[(0x60, 0x60)][..], [0x0000, 0x3FFF, 0x4000, 0x7FFF]),
         (HiRom00To1F, &[(0x00, 0x1F)][..], [0x6000, 0x6FFF, 0x7000, 0x7FFF]),
         (HiRom00To0F, &[(0x00, 0x0F), (0x20, 0x2F)][..], [0x6000, 0x6FFF, 0x7000, 0x7FFF]),
     ];

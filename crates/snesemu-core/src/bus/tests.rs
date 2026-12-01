@@ -631,16 +631,19 @@ fn with_chip(map: Map, kind: u8, size: usize, ram: u8) -> (Bus, Vec<u8>) {
 
 #[test]
 fn a_dsp1_has_its_two_registers_and_leaves_the_rest_of_the_cartridge() {
-    for (map, kind, ram, data, status) in
-        [(Map::LoRom, 0x03, 0, 0x30_8000, 0x3F_FFFF), (Map::HiRom, 0x05, 3, 0x00_6000, 0x1F_7FFF)]
-    {
-        let (mut bus, _) = with_chip(map, kind, 0x10_0000, ram);
-        let mut plain = with_chip(map, if ram == 0 { 0 } else { 2 }, 0x10_0000, ram).0;
+    for (map, kind, size, ram, data, status) in [
+        (Map::LoRom, 0x03, 0x10_0000, 0, 0x30_8000, 0x3F_FFFF),
+        (Map::LoRom, 0x05, 0x18_0000, 3, 0xE0_0000, 0xE0_4000),
+        (Map::HiRom, 0x05, 0x10_0000, 3, 0x00_6000, 0x1F_7FFF),
+    ] {
+        let (mut bus, _) = with_chip(map, kind, size, ram);
+        let mut plain = with_chip(map, if ram == 0 { 0 } else { 2 }, size, ram).0;
         stop_time(&mut bus);
         for (page, (place, plain)) in bus.places.iter().zip(&plain.places).enumerate() {
             let address = (page << PAGE_BITS) as u32;
             let bank = address >> 16 & 0x7F;
             let is_its = match map {
+                Map::LoRom if size > 0x10_0000 => bank == 0x60 && address & 0x8000 == 0,
                 Map::LoRom => (0x30..0x40).contains(&bank) && address & 0x8000 != 0,
                 _ => bank < 0x20 && address & 0xE000 == 0x6000,
             };

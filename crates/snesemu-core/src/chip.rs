@@ -19,6 +19,9 @@ use crate::cartridge::{ChipKind, Map, Video};
 /// it is, so this is a guess. Only the GSU-2 reaches more.
 const GSU_1_ROM: usize = 0x10_0000;
 
+/// A DSP-1 in a LoROM cartridge with more ROM than this is connected in another way.
+const DSP_1_LOROM: usize = 0x10_0000;
+
 /// A cartridge's chip. Its state is the crate's own section.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Chip {
@@ -123,8 +126,9 @@ impl Chip {
                 Video::Pal => snes_sa1::Region::Pal,
             }))),
             ChipKind::Dsp => {
-                // fullsnes' boards. The header does not say which board it is, so this is a guess.
+                // The header does not say which board it is, so this is a guess from its map and size.
                 let wiring = match map {
+                    Map::LoRom if rom_size > DSP_1_LOROM => Wiring::LargeLoRom,
                     Map::LoRom => Wiring::LoRom30,
                     Map::HiRom | Map::ExHiRom => Wiring::HiRom00To1F,
                 };
