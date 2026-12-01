@@ -172,15 +172,15 @@ fn the_bitmap_has_four_or_two_bits_with_the_lowest_first() {
 }
 
 #[test]
-fn each_sides_register_and_the_protected_area_decide_about_bw_ram() {
+fn both_sides_registers_and_the_protected_area_decide_about_bw_ram() {
     for size in [0x00, 0x03, 0x05, 0xF8, 0x0A, 0xFF] {
         let area = 0x100_u32 << (size & 15);
-        for enabled in [0x00, 0x7F, 0x80] {
+        for (sbwe, cbwe) in [0x00, 0x7F, 0x80].map(|s| [(s, 0x00), (s, 0x7F), (s, 0x80)]).concat() {
             for own in [false, true] {
                 let mut machine = Machine::bare(rom(0x8000), vec![0x11; 0x4_0000]);
                 machine.write(0x2228, size);
-                machine.write(0x2226, if own { !enabled } else { enabled });
-                machine.own_write(0x2227, if own { enabled } else { !enabled });
+                machine.write(0x2226, sbwe);
+                machine.own_write(0x2227, cbwe);
                 for at in [0, 0xFF, area - 1, area, area + 1, 0x3_FFFF] {
                     if at >= 0x4_0000 {
                         continue;
@@ -193,9 +193,12 @@ fn each_sides_register_and_the_protected_area_decide_about_bw_ram() {
                     } else {
                         machine.write(address, 0x22);
                     }
-                    let allowed = enabled & 0x80 != 0 || at >= area;
+                    let allowed = (sbwe | cbwe) & 0x80 != 0 || at >= area;
                     let expected = if allowed { 0x22 } else { 0x11 };
-                    assert_eq!(machine.ram[at as usize], expected, "{at:05x} {area:x} {own}");
+                    assert_eq!(
+                        machine.ram[at as usize], expected,
+                        "{at:05x} {area:x} {own} {sbwe:02x} {cbwe:02x}"
+                    );
                 }
             }
         }
@@ -219,6 +222,24 @@ fn the_window_and_the_bitmap_are_protected_like_the_rest_of_bw_ram() {
         machine.ram.fill(0);
         machine.own_write(0x60_0000 + dot, 0x77);
         assert_eq!(machine.ram[dot as usize / 2], expected);
+    }
+}
+
+#[test]
+fn bw_ram_is_only_protected_while_both_processors_have_their_writes_off() {
+    for (main, own) in [(0x00, 0x00), (0x80, 0x00), (0x00, 0x80), (0x80, 0x80)] {
+        let mut machine = Machine::bare(rom(0x8000), vec![0; 0x4_0000]);
+        machine.write(0x2228, 0x05);
+        machine.write(0x2226, main);
+        machine.own_write(0x2227, own);
+        machine.write(0x40_0000, 0x77);
+        machine.own_write(0x40_0001, 0x77);
+        let expected = if main | own != 0 { 0x77 } else { 0 };
+        assert_eq!(machine.ram[..2], [expected; 2], "{main:02X} {own:02X}");
+        // After the protected part, it can always be written.
+        machine.write(0x40_2000, 0x66);
+        machine.own_write(0x40_2001, 0x66);
+        assert_eq!(machine.ram[0x2000..0x2002], [0x66; 2]);
     }
 }
 

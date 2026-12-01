@@ -162,23 +162,26 @@ impl Map {
         }
     }
 
-    /// Whether a write to BW-RAM is allowed, for one processor's SBWE or CBWE.
+    /// Whether a processor can write to BW-RAM. It is the same for both.
     ///
-    /// The first `256 << BWPA` bytes are protected, unless that processor's register turns its
-    /// writes on. That this register only matters for the protected part, and only for its own
-    /// processor, is how we read fullsnes, and it says "probably" to a part of it, so this is a
-    /// guess. Another one is that the address before repeats counts, as the chip does not know how
+    /// The first `256 << BWPA` bytes are protected **while SBWE and CBWE are both off.** fullsnes
+    /// only says "probably" to a part of this. If each register is only for its own processor,
+    /// Kirby's Dream Land 3 stays white, without sound. With this rule, its two releases go on as
+    /// they do without any protection, and no other of 50 files gave another number of pictures.
+    ///
+    /// That the address before repeats counts is a guess, as the chip does not know how
     /// large the RAM is. The wiki's size for BWPA does not fit its own example. The example is the
     /// same as fullsnes' size.
     #[inline]
-    pub(crate) fn can_write_bw_ram(&self, enabled: u8, at: u32) -> bool {
-        enabled & 0x80 != 0 || at % BW_RAM >= 0x100 << (self.protected & 0x0F)
+    pub(crate) fn can_write_bw_ram(&self, at: u32) -> bool {
+        (self.writes_bw_ram | self.main_writes_bw_ram) & 0x80 != 0
+            || at % BW_RAM >= 0x100 << (self.protected & 0x0F)
     }
 }
 
 /// Whether a write to I-RAM is allowed, for one processor's SIWP or CIWP. Each bit is for 256
 /// bytes, and **sources differ** on what it means. In fullsnes, 1 allows writes, which is what this
-/// does. In the wiki, 1 protects. Both say that all bits are 0 after a reset.
+/// does. In the wiki, 1 protects, but most games with an SA-1 stop early with that. Both say that all bits are 0 after a reset.
 #[inline]
 pub(crate) fn can_write_i_ram(enabled: u8, at: u32) -> bool {
     enabled >> (at >> 8 & 7) & 1 != 0

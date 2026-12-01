@@ -306,7 +306,7 @@ impl Sa1 {
             _ => return,
         };
         self.run_to(clock, rom, ram);
-        if self.chip.map.can_write_bw_ram(self.chip.map.main_writes_bw_ram, at)
+        if self.chip.map.can_write_bw_ram(at)
             && let Some(at) = map::in_ram(at, ram.len())
         {
             ram[at] = value;

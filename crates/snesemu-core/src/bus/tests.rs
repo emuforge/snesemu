@@ -567,7 +567,7 @@ fn a_chip_answers_in_its_places_and_gives_the_rom_while_it_is_quiet() {
 }
 
 #[test]
-fn a_chips_interrupt_comes_by_itself_and_timeup_shows_it_without_clearing_it() {
+fn a_chips_interrupt_comes_by_itself_and_timeup_shows_only_the_consoles_timer() {
     let (mut bus, _) = bus_with_cx4();
     // It copies 16 bytes of ROM into its RAM, and then asks for an interrupt.
     for (address, value) in [
@@ -589,10 +589,13 @@ fn a_chips_interrupt_comes_by_itself_and_timeup_shows_it_without_clearing_it() {
     let came = when(&mut bus, LINE, |bus| bus.chip_irq).expect("an interrupt");
     assert!(came > start);
     assert!(bus.interrupts().irq);
-    assert_eq!([bus.load(0x4211) & 0x80, bus.load(0x4211) & 0x80], [0x80, 0x80]);
+    assert_eq!(bus.load(0x4211) & 0x80, 0);
+    // The console's own timer can come at the same time, and reading clears only that.
+    bus.irq_flag = true;
+    assert_eq!([bus.load(0x4211) & 0x80, bus.load(0x4211) & 0x80], [0x80, 0]);
+    assert!(bus.interrupts().irq);
     bus.store(0x7F51, 0x01);
     assert!(!bus.interrupts().irq);
-    assert_eq!(bus.load(0x4211) & 0x80, 0);
 }
 
 #[test]
@@ -610,6 +613,24 @@ fn only_the_chip_gives_the_ram_that_it_can_still_have_to_write_to() {
             let written = bus.cartridge.ram_mut()[5] == 0x22;
             assert_eq!(written, banks.contains(&(bank & mask)), "{kind:02X} {bank:02X}");
         }
+    }
+}
+
+#[test]
+fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
+    for (kind, sub, size) in
+        [(0xF3, 0x10, 0x10_0000), (0x15, 0, 0x10_0000), (0x15, 0, 0x20_0000), (0x35, 0, 0x10_0000)]
+    {
+        let mut file = rom(size, Map::LoRom, kind, 5);
+        file[0x7FBF] = sub;
+        let bus = Bus::new(Cartridge::load(&file).expect("a game"), Video::Ntsc, 0);
+        for (page, place) in bus.places.iter().enumerate() {
+            let address = page << PAGE_BITS;
+            assert!(!matches!(place, Place::Rom(_) | Place::Ram(_)), "{kind:02X}: {address:06X}");
+        }
+        assert!(bus.places.contains(&Place::Chip));
+        // The Cx4 has all of the cartridge's addresses, and says itself where nothing is.
+        assert_eq!(bus.places.contains(&Place::Open), kind != 0xF3, "{kind:02X}");
     }
 }
 

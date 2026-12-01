@@ -188,8 +188,9 @@ impl Sound {
 
     #[inline]
     fn cycle(&mut self) {
+        // While it runs, `now` is how many cycles came before this one. So the timers tick in the
+        // same cycles as the S-DSP's steps that they belong to (snes-dsp, "Power-on and reset").
         let rest = &mut self.rest;
-        rest.now += 1;
         // It uses the memory first in each cycle.
         if let Some((left, right)) = rest.dsp.step(&mut rest.ram)
             && rest.samples.len() < SAMPLES
@@ -197,6 +198,7 @@ impl Sound {
             rest.samples.extend([left, right]);
         }
         self.cpu.cycle(rest);
+        self.rest.now += 1;
     }
 
     /// The main processor reads one of the four ports.
@@ -457,6 +459,37 @@ mod tests {
         assert_eq!(rest.read(0xFFC0), 0x42);
         rest.write(0xF1, 0x80);
         assert_eq!(rest.read(0xFFC0), boot::PROGRAM[0]);
+    }
+
+    /// Reads a timer's output one cycle later each time, and gives the S-DSP's step of the cycles in
+    /// which it is the first one that is not 0.
+    fn first_tick(timer: usize, cycles: u32) -> Option<(u32, u8)> {
+        (0..cycles).find_map(|wait| {
+            let mut sound = Sound::new(Video::Ntsc);
+            sound.rest.boot = false;
+            sound.rest.timers[timer].set_target(1, 0);
+            sound.rest.timers[timer].set_on(true, 0);
+            // bra to itself, and mov a, $fd + timer, whose third cycle reads it
+            sound.rest.ram[0x300..0x302].copy_from_slice(&[0x2F, 0xFE]);
+            sound.rest.ram[0x200..0x202].copy_from_slice(&[0xE4, 0xFD + timer as u8]);
+            sound.cpu = Spc700::new(0x300);
+            (0..wait).for_each(|_| sound.cycle());
+            sound.cpu = Spc700::new(0x200);
+            sound.cycle();
+            sound.cycle();
+            let step = sound.rest.dsp.next_step();
+            sound.cycle();
+            (sound.cpu.a != 0).then_some((wait + 2, step))
+        })
+    }
+
+    /// The S-DSP's steps and the timers have the same start: timer 2 ticks in steps 0 and 16, and the
+    /// others in step 0 of every fourth sample (anomie's S-DSP document).
+    #[test]
+    fn the_timers_tick_in_the_documented_steps_of_the_dsp() {
+        assert_eq!(first_tick(2, 100), Some((16, 16)));
+        assert_eq!(first_tick(0, 300), Some((128, 0)));
+        assert_eq!(first_tick(1, 300), Some((128, 0)));
     }
 
     #[test]

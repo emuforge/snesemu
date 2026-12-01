@@ -395,7 +395,7 @@ impl Side<'_> {
     #[inline]
     fn write_bw_ram(&mut self, at: u32, mask: u8, value: u8) {
         self.chip.clock += self.chip.costs.bw_ram;
-        if self.chip.map.can_write_bw_ram(self.chip.map.writes_bw_ram, at)
+        if self.chip.map.can_write_bw_ram(at)
             && let Some(at) = map::in_ram(at, self.ram.len())
         {
             self.put(Place::BwRam, at as u32, mask, value);

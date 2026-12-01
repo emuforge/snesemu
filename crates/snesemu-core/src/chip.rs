@@ -73,8 +73,8 @@ impl Chip {
         }
     }
 
-    /// Whether it answers at an address. Otherwise, the cartridge's map says what is there, but for
-    /// its RAM, which only the chip gives. What it says is the same for all of a page of 8 KB.
+    /// Whether it answers at an address. Otherwise, the cartridge has nothing there. What it says
+    /// is the same for all of a page of 8 KB.
     pub(crate) fn answers(&self, address: u32) -> bool {
         let (bank, low) = (address >> 16, address & 0xFFFF);
         match self {

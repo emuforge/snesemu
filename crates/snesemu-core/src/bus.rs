@@ -259,11 +259,11 @@ impl Bus {
                 (0x00..=0x3F | 0x80..=0xBF, 0x0000) => Place::Main(0),
                 (0x00..=0x3F | 0x80..=0xBF, 0x2000 | 0x4000) => Place::Registers,
                 _ if self.chip.as_ref().is_some_and(|chip| chip.answers(address)) => Place::Chip,
+                // Where a chip that has the cartridge answers nothing, there is nothing. It can
+                // be behind, or keep the ROM or the RAM for itself.
+                _ if self.chip.is_some() => Place::Open,
                 _ => match self.cartridge.page(address) {
                     Page::Rom(start) => Place::Rom(start),
-                    // A chip that uses it can be behind. So only the chip gives it, where its
-                    // documents have it, after catching up.
-                    Page::Ram(_) if self.chip.is_some() => Place::Open,
                     Page::Ram(start) => Place::Ram(start),
                     Page::Nothing => Place::Open,
                 },
@@ -596,8 +596,12 @@ impl Bus {
                 flag | open & 0x70 | CPU_VERSION
             }
             0x4211 => {
-                // It also shows the cartridge's line, which reading does not clear ("Timing").
-                let flag = u8::from(self.irq_flag || self.chip_irq) << 7;
+                // **It only shows the console's own timer.** "Timing" says that it also shows the
+                // cartridge's line, but games show that it does not. The Super FX in Stunt Race FX
+                // still asks for its interrupt then. If that is shown, the game stops early, and so
+                // does Wild Trax. Otherwise, all three releases go on. Of 80 files with a Super FX
+                // or an SA-1, no other one gave another number of pictures.
+                let flag = u8::from(self.irq_flag) << 7;
                 if self.clock >= self.irq_since + TIMEUP_HELD {
                     self.irq_flag = false;
                 }
