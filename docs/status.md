@@ -14,7 +14,7 @@ game was played to its end, and nothing was compared with a console.
 | Picture | All modes, objects, windows, colour math, mosaic, high resolution and interlace. In 255 games, also all with a chip that is there, whole lines gave the same picture as dot by dot, and the same sound and memory, for 1,500 frames each (`2dc121c`). Changes in the middle of a line take effect at the dot that comes out, which is a guess for backgrounds |
 | DMA, HDMA, interrupts, timing | There, with tests from the documents' times. `bus.rs` and `dma.rs` list what is a guess |
 | Cartridges | LoROM, HiROM and ExHiROM with save memory, and LoROM with 3 MB and a slot for a data pack, chosen without a list of games. Where boards have their save memory is a guess. **The slot is always empty.** ExLoROM is not there |
-| Savestates | All of the console and each chip. Tests compare consoles that go on from one with ones that were never saved. They were tried with one game, in the app |
+| Savestates | All of the console and each chip. Tests compare consoles that go on from one with ones that were never saved. In the app, they were tried with two games, one of them with a chip from StackBlender |
 | Controllers | Two pads. Multitap, mouse and light guns are not there |
 
 ## Chips in cartridges
@@ -97,5 +97,5 @@ and what is missing here. Take a row out when a test shows that it is kept.
 |---|---|
 | 1, 2 | emuforge's interface, the C API, `--core` and libretro. There is only the standalone mode |
 | 5 | rewind |
-| 6 | savestates are there, with tests with random programs. With games, only one was tried |
+| 6 | savestates are there, with tests with random programs. With games, only two were tried |
 | 8 | the standard for its speed |

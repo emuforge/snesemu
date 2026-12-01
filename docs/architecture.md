@@ -360,4 +360,4 @@ consoles that went on from a state with one that was never saved: step by step, 
 their own states. Others check that saving changes nothing that follows, also before a reset and with the exact
 picture, and that a state from another console or cartridge is refused. For both plain maps and each chip, states
 are damaged in many places. Each one is refused and changes nothing, or it runs. **With games,
-only one state was tried, in the app:** it was loaded at once, and again after a restart.
+only states of two were tried, in the app:** they were loaded again after a restart.

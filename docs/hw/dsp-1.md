@@ -126,7 +126,7 @@ Pictures of 14 releases with a DSP and of both with an ST010 were looked at, sma
 
 | Game | What was seen |
 |---|---|
-| Super Mario Kart (Europe) | the track, the map from above, and the other seven karts going round it, for 33 seconds. The other two releases stayed where the player chooses a driver, as the script does not go on from there |
+| Super Mario Kart (Europe) | the track, the map from above, and the other seven karts going round it, for 33 seconds. In the other two releases, the script chose a game for two players, and stayed where the second one chooses a driver. **In the app** (`dea2f24`, its Linux package, with real key presses), the release for the United States came to a race for one player. Mario drove off, and a state that was saved in the race went on after the app was closed. A build without these chips refused a state of this game |
 | Pilotwings | a flight over the desert, with the place to land on the horizon |
 | Battle Racers, Suzuka 8 Hours, Final Stretch, Super F1 Circus Gaiden | tracks in races, with the view that each game has |
 | Top Gear 3000 (DSP-4) | the Japanese release came to a race, with the road, mountains, trees and cars. The one for the United States stayed in its menu |
