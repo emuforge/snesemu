@@ -5,6 +5,7 @@
 use std::process::ExitCode;
 
 use forge_app::clock::local_time;
+use forge_app::screen::Screen;
 use forge_app::standalone::{self, Button, Console, Emulator, PLAYERS, Setting, Values};
 use snesemu_core::cartridge::{Video, without_copier};
 use snesemu_core::input::button as pad;
@@ -53,6 +54,8 @@ static SETTINGS: [Setting; 1] = [Setting {
     default: 0,
     // It is which console it is.
     at_reset: true,
+    on_controls: false,
+    excludes: "",
 }];
 
 static SNESEMU: Emulator = Emulator {
@@ -129,17 +132,17 @@ impl Console for Game {
         self.console.run_frame([held_buttons(held[0]), held_buttons(held[1])]);
     }
 
-    fn picture(&self, rgba: &mut Vec<u8>) -> (u32, u32) {
+    fn present(&mut self, screen: &mut Screen<'_>) -> Result<(), String> {
         let picture = self.console.picture();
-        // It has one size for many frames, so this is only done when that changes.
-        rgba.resize(picture.width * picture.height * 4, 0);
+        // Each dot is written once, where the screen wants it.
+        let into = screen.pixels(picture.width as u32, picture.height as u32);
         let rows = picture.pixels.chunks(picture.stride);
-        for (row, out) in rows.zip(rgba.chunks_exact_mut(picture.width * 4)) {
+        for (row, out) in rows.zip(into.chunks_exact_mut(picture.width * 4)) {
             for (&colour, out) in row.iter().zip(out.as_chunks_mut().0) {
                 *out = rgba_of(colour);
             }
         }
-        (picture.width as u32, picture.height as u32)
+        Ok(())
     }
 
     fn square(&self) -> f64 {
