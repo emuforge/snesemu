@@ -188,9 +188,18 @@ impl Console for Game {
 /// The core as a front end takes it: a game is a file that is read whole.
 pub static CORE: Core = Core { emulator: &EMULATOR, opens: Opens::Files };
 
+/// What the desktop knows the app by: its id, its icon and its desktop entry (forge-app's
+/// `desktop`). A front end can show the icon too.
+pub const DESKTOP: forge_app::desktop::App = forge_app::desktop::App {
+    id: "snesemu",
+    icon: Some(include_bytes!("../../../packaging/linux/snesemu.png")),
+    entry: Some(include_str!("../../../packaging/linux/snesemu.desktop")),
+};
+
 /// Does all that the desktop app does.
 #[cfg(not(target_os = "android"))]
 pub fn main() -> std::process::ExitCode {
+    forge_app::desktop::set(DESKTOP);
     forge_app::standalone::main(&EMULATOR)
 }
 
