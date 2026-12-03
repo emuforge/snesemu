@@ -123,6 +123,17 @@ cargo build --release -p snesemu-dev        # the new one: keep a copy as NEW
   runs.
 - **Change its page in the same piece of work** if what a part does, or how it talks to another, has changed.
 
+## The Android app
+
+The app is a library (`apps/snesemu/src/lib.rs`), which forge's activity runs on Android, and which a front end with several cores links (`CORE`, without the `activity` feature). Every pre-release has the APK (`snesemu-<commit>-arm64-android.apk`), signed with emuforge's key for apps installed by hand. To build it, with the Android SDK, its NDK, the `aarch64-linux-android` target and `cargo-ndk`:
+
+```sh
+../forge/tools/android-apk.sh snesemu org.emuforge.snesemu snesemu target/android/snesemu.apk
+adb install -r target/android/snesemu.apk
+```
+
+Started from its icon, it asks for a game with the system's file picker, and reads only that file. `adb shell am start -n org.emuforge.snesemu/org.emuforge.app.ForgeActivity --esa args '<game>,--log,debug'` starts it with a game in its own folder on the phone (`/sdcard/Android/data/org.emuforge.snesemu/files`, where `log.txt` is too). The icon is `packaging/android`, which `../forge/tools/android-icon.sh assets/logo/snesemu-icon.svg` makes from the logo.
+
 ## This documentation
 
 It is the Markdown in `docs/`, and emuforge.org makes the pages. The harness says [how it is

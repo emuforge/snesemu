@@ -12,7 +12,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["activity"]
+# Android's entry point (`android_main`), for this app's own APK. A front end that links several
+# cores into one library has its own, and turns this off (`default-features = false`).
+activity = []
+
 [dependencies]
-forge-app = { git = "https://github.com/emuforge/forge", rev = "5f44f1f37906c436791e582ad9e5f08df612eaa6" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "37b5f872a78da4f2f21d5372d1b53b46cd9b310f" }
 snes-nec-gpl.workspace = true
 snesemu-core = { path = "../../crates/snesemu-core" }
