@@ -4,8 +4,7 @@
 
 A Super Nintendo / Super Famicom emulator core in Rust, part of [emuforge](https://emuforge.org). It
 is our own implementation, written from scratch from public documentation and tests, with
-one small part that is ported and credited (`ATTRIBUTION.md`). **A game
-is all you need:** snesemu never requires a BIOS, boot ROM or firmware. It is new, and
+one small part that is ported and credited (`ATTRIBUTION.md`). It is new, and
 `docs/status.md` says what works.
 
 - **Documentation:** <https://emuforge.org/emulators/snesemu/docs/>

@@ -1,8 +1,8 @@
 # Super Nintendo Entertainment System games
 
 In a test of 3,037 releases, 3,034 showed a picture. In 862 of them, an agent also saw that the game itself was running and answered
-the directions. **This does not say that they can be played to the end.** snesemu opens `.sfc` and `.smc` files, also in ZIPs. It needs no
-BIOS, boot ROM or other file. Twelve kinds of chips in cartridges are there: the Super FX, the SA-1, the Cx4, the S-DD1, the
+the directions. **This does not say that they can be played to the end.** snesemu opens `.sfc` and `.smc` files, also in ZIPs.
+Twelve kinds of chips in cartridges are there: the Super FX, the SA-1, the Cx4, the S-DD1, the
 SPC7110, the OBC1 and the S-RTC, and **the DSP-1 to DSP-4 and the ST010, which are by StackBlender.** **It is new:** nobody has played a game to its end, or listened to its
 sound. Super Mario Kart and Pilotwings have their ground.
 [Status](status.md) says what works, and what does not.
@@ -42,8 +42,6 @@ or something is wrong, please say so: that comes first.
 
 It has no base, so all of it is ours. Some of what it does:
 
-- **Its own boot program for the sound processor,** found from what games do with it. No file of the
-  console maker is in it ([how it was found](https://github.com/emuforge/snesemu/blob/main/crates/snesemu-core/src/boot.rs)).
 - **Our own chips for cartridges:** the [Super FX](hw/super-fx.md), the [SA-1](hw/sa-1.md), the [Cx4](hw/cx4.md), the
   [S-DD1](hw/s-dd1.md), the [OBC1 and the S-RTC](hw/obc1-and-s-rtc.md), part of the [DSP-1](hw/dsp-1.md), and the
   [SPC7110](hw/spc7110.md), whose decompression is ported in part.
