@@ -13,6 +13,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-forge-app = { git = "https://github.com/emuforge/forge", rev = "613a05fc160d1d06a8932618812bde548a8cd57d" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "1c1c2a07710c878aea77478859ff5044400a967e" }
 snes-nec-gpl.workspace = true
 snesemu-core = { path = "../../crates/snesemu-core" }
