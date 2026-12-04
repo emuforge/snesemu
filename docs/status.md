@@ -91,6 +91,14 @@ were handled, each with the reason. *Tengai Makyou Zero* went through
 seconds, with none late and no gap in the sound. **Not tried:** gamepads, whether fullscreen fills the screen, changing the
 controls, Wayland, and most of the settings.
 
+## In a libretro front end
+
+The [libretro core](using.md#in-a-libretro-front-end) is the app's core, with forge's adapter. forge's
+`forge-libretro-check` played it without a window: a state gave the same frames again, loading the game again gave the
+same frames, and the game's own save was kept in its folder. RetroArch 1.20.0 loaded it on a hidden screen, from a ZIP,
+took the keyboard's presses, and saved and loaded a state. **Not tried:** gamepads, sound, the region option, a game
+with a DSP or an ST010 through libretro, and other front ends.
+
 ## Speed
 
 **In 11 games, the core takes about half the time that it took before the speed work.** [Performance](performance.md) says what is
@@ -105,7 +113,7 @@ and what is missing here. Take a row out when a test shows that it is kept.
 
 | | Missing |
 |---|---|
-| 1, 2 | emuforge's interface, the C API, `--core` and libretro. There is only the standalone mode |
+| 1, 2 | emuforge's interface and the C API. `--core` and `--control` are forge's. libretro is a second library beside the program (`apps/snesemu-libretro`), and not the same file: forge's wrapping for one file is not there yet |
 | 5 | rewind |
 | 6 | savestates are there, with tests with random programs. With games, only two were tried |
 | 8 | the standard for its speed |

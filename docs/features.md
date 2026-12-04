@@ -9,7 +9,7 @@ that every emuforge core has, and emulates the Super Nintendo Entertainment Syst
 
 | Feature | State |
 |---|---|
-| One binary with standard wrapping: standalone, `--core`, C API and libretro | planned |
+| One binary with standard wrapping: standalone, `--core`, C API and libretro | started: libretro, from forge, as a second library beside the program ([using it](using.md#in-a-libretro-front-end)), and `--core` and `--control`, from forge |
 | A game from its file on the command line, and the base's options | started: in the app, from forge |
 | The menu overlay, from forge: pause, savestates, controls, settings, reset and quit | started: in the app |
 | Window and fullscreen, aspect ratio, VSync, frame rate on screen, screenshots | started: in the app, from forge |

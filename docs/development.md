@@ -23,6 +23,10 @@ Debian). To play a game:
 cargo run --release -p snesemu -- GAME
 ```
 
+`cargo build --release -p snesemu-libretro` makes the libretro core, `target/release/libsnesemu_libretro.so` on Linux,
+and forge's `forge-libretro-check LIBRARY GAME` plays it without a window and checks its frames, a state, and loading
+it again.
+
 **Run the tests without `--release` too,** as `tools/check.sh` does. A debug build also stops at numbers that
 do not fit, which a release build lets pass.
 

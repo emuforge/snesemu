@@ -639,6 +639,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-libretro"
+version = "0.1.0"
+source = "git+https://github.com/emuforge/forge?rev=1c1c2a07710c878aea77478859ff5044400a967e#1c1c2a07710c878aea77478859ff5044400a967e"
+dependencies = [
+ "forge-app",
+ "forge-disc",
+ "gilrs",
+ "libloading",
+ "log",
+ "png",
+]
+
+[[package]]
 name = "forge-menu"
 version = "0.1.0"
 source = "git+https://github.com/emuforge/forge?rev=1c1c2a07710c878aea77478859ff5044400a967e#1c1c2a07710c878aea77478859ff5044400a967e"
@@ -2205,6 +2218,14 @@ dependencies = [
  "snes-65816",
  "snes-nec-gpl",
  "snesemu-core",
+]
+
+[[package]]
+name = "snesemu-libretro"
+version = "0.1.0"
+dependencies = [
+ "forge-libretro",
+ "snesemu",
 ]
 
 [[package]]

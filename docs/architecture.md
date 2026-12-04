@@ -20,7 +20,8 @@ hardware](hw/README.md) say what each part does.
 
 `apps/snesemu` joins the core to [forge](https://github.com/emuforge/forge)'s app, which has the window, the
 menu, the sound device and the gamepads. It also gives the core the player's time, for cartridges with a
-clock. `apps/snesemu-lab` runs the core without a window, with forge's lab. `apps/snesemu-dev` is for developers: it times the core, and
+clock. `apps/snesemu-libretro` is the same core as a libretro core: one line, which gives forge's adapter the app's
+core, with its chips. `apps/snesemu-lab` runs the core without a window, with forge's lab. `apps/snesemu-dev` is for developers: it times the core, and
 compares builds frame by frame ([Development](development.md#after-a-change-for-speed)). No crate in `crates/` has `unsafe`,
 and none of them uses threads, files, the computer's clock or random numbers (but tests can read files). **No other crate knows of the core.** They know
 the console only as a bus, a time or a place in the picture, so each one can be tested alone. Only the SA-1's
