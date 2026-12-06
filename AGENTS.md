@@ -30,6 +30,9 @@ work together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 - **No BIOS, boot ROM or firmware is needed, shipped or used in a test.** What the sound
   processor and the cartridges' chips run is replaced by our own code
   ([how](https://github.com/emuforge/harness/blob/main/guides/porting.md#what-the-console-itself-runs)).
+  The originals can be watched, never read ([how](https://github.com/emuforge/harness/blob/main/guides/firmware.md)): from a dump of a developer's own console,
+  behind a `firmware` feature of the developer program with forge's `forge-firmware`, which
+  `snesemu-dev` does not have yet.
 
 ## Code
 
