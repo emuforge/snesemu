@@ -19,6 +19,6 @@ default = ["activity"]
 activity = []
 
 [dependencies]
-forge-app = { git = "https://github.com/emuforge/forge", rev = "3bd2e617c51ff1e406669d71e4860d791d8362d8" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "5415b3ce01de003e7c2dc35ca9101dad01450a19" }
 snes-nec-gpl.workspace = true
 snesemu-core = { path = "../../crates/snesemu-core" }

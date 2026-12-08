@@ -67,6 +67,7 @@ pub static EMULATOR: Emulator = Emulator {
     commit: option_env!("EMUFORGE_BUILD_COMMIT"),
     files: &["sfc", "smc"],
     buttons: &BUTTONS,
+    own_screen: false,
     settings: &SETTINGS,
     help: "\
 Keys: arrows or W A S D, Z (B), X (A), C (Y), V (X), 1 (L), 2 (R), Enter (start),
