@@ -58,6 +58,7 @@ static SETTINGS: [Setting; 1] = [Setting {
     at_reset: true,
     on_controls: false,
     excludes: "",
+    per_game: false,
 }];
 
 /// What forge-app runs.
