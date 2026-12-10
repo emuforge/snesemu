@@ -85,10 +85,10 @@ pub(crate) struct Map {
     pub writes_i_ram: u8,
     /// BBF.
     pub format: u8,
-    /// The page of 4 KB of the last read of the ROM, and where it is. It follows from the blocks.
-    pub page: Page,
+    /// Direct-mapped cache of 4 KB ROM pages, for finding bytes quickly. Follows from `blocks`.
+    pub page: PageCache,
 }
-// `page` is found again: [`Page::NONE`].
+// `page` is found again: [`PageCache::NONE`].
 state_struct!(Map {
     blocks,
     main_window,
@@ -101,30 +101,39 @@ state_struct!(Map {
     format,
 } skip { page });
 
-/// A page of the ROM, for finding its bytes quickly. It is no part of a state or of a comparison. **Writing a block
-/// has to forget it.** It stays right as long as the ROM is the same one in all calls.
+/// A cached 4 KB page of the ROM.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Page {
+struct Page {
     number: u32,
     start: u32,
 }
 
-impl PartialEq for Page {
+impl Page {
+    const NONE: Self = Self { number: u32::MAX, start: 0 };
+    const SIZE: u32 = 0x1000;
+}
+
+/// A 16-entry direct-mapped cache of 4 KB ROM pages. It is no part of a state or comparison.
+/// **Writing a block has to forget it.** It stays right as long as the ROM is the same one in all calls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageCache([Page; 16]);
+
+impl PartialEq for PageCache {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl Eq for Page {}
+impl Eq for PageCache {}
 
-impl Page {
-    /// No page has this number.
-    pub(crate) const NONE: Self = Self { number: u32::MAX, start: 0 };
-    const SIZE: u32 = 0x1000;
+impl PageCache {
+    pub(crate) const NONE: Self = Self([Page::NONE; 16]);
 
+    #[cfg(test)]
     #[inline(always)]
     pub(crate) fn has(&self, address: u32) -> bool {
-        address / Self::SIZE == self.number
+        let num = address >> 12;
+        self.0[num as usize & 0xF].number == num
     }
 }
 
@@ -132,21 +141,37 @@ impl Map {
     /// Reads a byte of the ROM, at an address that has it.
     #[inline(always)]
     pub(crate) fn read_rom(&mut self, address: u32, rom: &[u8]) -> u8 {
-        let in_page = address % Page::SIZE;
-        if self.page.has(address)
-            && let Some(&value) = rom.get((self.page.start + in_page) as usize)
+        let num = address >> 12;
+        let page = self.page.0[num as usize & 0xF];
+        if page.number == num
+            && let Some(&value) = rom.get((page.start | (address & 0xFFF)) as usize)
         {
             return value;
         }
         self.read_new_page(address, rom)
     }
 
+    /// Reads two bytes of the ROM in the same 4 KB page, if cached.
+    #[inline(always)]
+    pub(crate) fn read_rom_word(&self, address: u32, rom: &[u8]) -> Option<u16> {
+        let num = address >> 12;
+        let page = self.page.0[num as usize & 0xF];
+        if page.number == num {
+            let at = (page.start | (address & 0xFFF)) as usize;
+            if let Some(bytes) = rom.get(at..at + 2) {
+                return Some(u16::from_le_bytes([bytes[0], bytes[1]]));
+            }
+        }
+        None
+    }
+
     #[inline(never)]
     fn read_new_page(&mut self, address: u32, rom: &[u8]) -> u8 {
-        let start = self.rom(address - address % Page::SIZE);
+        let start = self.rom(address & !0xFFF);
         // All of the page is there, and is not a part that repeats.
         if (start + Page::SIZE) as usize <= rom.len() {
-            self.page = Page { number: address / Page::SIZE, start };
+            let num = address >> 12;
+            self.page.0[num as usize & 0xF] = Page { number: num, start };
         }
         rom_byte(rom, self.rom(address))
     }
@@ -162,7 +187,7 @@ impl Map {
         main_writes_i_ram: 0,
         writes_i_ram: 0,
         format: 0,
-        page: Page::NONE,
+        page: PageCache::NONE,
     };
 
     /// Where an address is in the ROM's 8 MB, for both processors. Banks $C0-FF have four blocks of

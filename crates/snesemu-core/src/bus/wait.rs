@@ -21,7 +21,10 @@
 
 use snes_65816::{Cpu, Interrupts, Next};
 
-use super::{Bus, MAIN_MEMORY, OFFSET, PAGE_BITS, PAGES, Place};
+use super::{
+    Bus, KIND_CHIP, KIND_CHIP_NEW, KIND_CHIP_RAM, KIND_CHIP_ROM, KIND_MAIN, KIND_MASK, KIND_RAM,
+    KIND_REGISTERS, KIND_ROM, KIND_ROM_PARTIAL, MAIN_MEMORY, OFFSET, PAGE_BITS, PAGES, START_MASK,
+};
 
 /// How long a recording can be.
 const MOST_STEPS: usize = 192;
@@ -578,22 +581,23 @@ impl Recorder<'_> {
         if !self.is_still {
             return 0;
         }
-        match self.bus.places[(address >> PAGE_BITS) as usize % PAGES] {
-            Place::Main(_) | Place::Ram(_) => 0,
-            Place::Rom(start) => {
-                if self.bus.cartridge.rom(start + (address & OFFSET)).is_none() {
-                    self.is_still = false;
-                }
-                0
-            }
-            place => self.check_read_other(place, address, read_clock),
+        let entry = self.bus.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        match entry & KIND_MASK {
+            KIND_MAIN | KIND_ROM | KIND_RAM => 0,
+            _ => self.check_read_other(entry, address, read_clock),
         }
     }
 
     #[inline(never)]
-    fn check_read_other(&mut self, place: Place, address: u32, read_clock: u64) -> u8 {
-        match place {
-            Place::Chip | Place::ChipRom(_) | Place::ChipRam(_) | Place::ChipNew => {
+    fn check_read_other(&mut self, entry: u32, address: u32, read_clock: u64) -> u8 {
+        match entry & KIND_MASK {
+            KIND_ROM_PARTIAL => {
+                if self.bus.cartridge.rom((entry & START_MASK) | (address & OFFSET)).is_none() {
+                    self.is_still = false;
+                }
+                0
+            }
+            KIND_CHIP | KIND_CHIP_ROM | KIND_CHIP_RAM | KIND_CHIP_NEW => {
                 let (rom, ram) = self.bus.cartridge.memories();
                 if self.bus.chip.as_ref().is_some_and(|chip| chip.is_still(address, rom, ram)) {
                     0
@@ -612,7 +616,7 @@ impl Recorder<'_> {
                     0
                 }
             }
-            Place::Registers => {
+            KIND_REGISTERS => {
                 if self.cycles == 0 || read_clock >= self.bus.next {
                     self.is_still = false;
                     return 0;
@@ -668,7 +672,7 @@ impl Recorder<'_> {
                     }
                 }
             }
-            Place::Open | Place::Main(_) | Place::Rom(_) | Place::Ram(_) => {
+            _ => {
                 self.is_still = false;
                 0
             }
@@ -709,10 +713,10 @@ impl snes_65816::Bus for Recorder<'_> {
     }
 
     fn write(&mut self, address: u32, value: u8) {
-        let place = self.bus.places[(address >> PAGE_BITS) as usize % PAGES];
-        match (place, self.writes.get_mut(self.count)) {
-            (Place::Main(start), Some(write)) => {
-                let at = (start + (address & OFFSET)) as usize % MAIN_MEMORY;
+        let entry = self.bus.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        match (entry & KIND_MASK, self.writes.get_mut(self.count)) {
+            (KIND_MAIN, Some(write)) => {
+                let at = ((entry & START_MASK) | (address & OFFSET)) as usize & (MAIN_MEMORY - 1);
                 *write = Write { at, before: self.bus.main[at], value };
                 self.count += 1;
             }

@@ -13,7 +13,7 @@
 
 use forge_state::{StateIo, Stateful, state_struct};
 
-use super::{Bus, Line, MAIN_MEMORY, NEVER, PADS_CLOCKS, PAGE_BITS};
+use super::{Bus, Line, MAIN_MEMORY, NEVER, PADS_CLOCKS, PAGE_BITS, SPEED_MASK};
 
 /// Times are below this, so that no sum of them is too large. It is 100 years.
 const LAST: u64 = 1 << 56;
@@ -31,6 +31,13 @@ impl Bus {
     /// Brings everything up to now, also what is only worked out when it is read.
     pub(crate) fn for_state(&mut self) {
         self.catch_up();
+        if self.dma.hdma == 0
+            && self.hdma_at != super::NEVER
+            && self.hdma_at != self.line.start + super::at::HDMA_SETUP
+            && self.clock >= self.hdma_at
+        {
+            self.hdma_at = super::NEVER;
+        }
         self.math.finish(self.cycles);
     }
 
@@ -42,7 +49,7 @@ impl Bus {
 
     /// The bus's own state.
     fn own_state(&mut self, io: &mut StateIo) {
-        let mut fast_rom = self.speeds[(FAST_ROM >> PAGE_BITS) as usize] == 6;
+        let mut fast_rom = self.pages[(FAST_ROM >> PAGE_BITS) as usize] & SPEED_MASK == 6;
         let Self {
             clock,
             next: _,
@@ -52,8 +59,7 @@ impl Bus {
             open_bus,
             main,
             main_address,
-            places: _,
-            speeds: _,
+            pages: _,
             cartridge: _,
             chip: _,
             chip_at: _,

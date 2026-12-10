@@ -141,7 +141,7 @@ impl Chip {
     /// Finds what is not in a state, and says whether the rest can be.
     pub(crate) fn loaded(&mut self, cpu: &Cpu) -> bool {
         self.find_costs();
-        self.map.page = map::Page::NONE;
+        self.map.page = map::PageCache::NONE;
         // A processor that does not run stays behind, and goes on from now.
         let runs = self.signals.runs() && cpu.next != snes_65816::Next::Stopped;
         let now = self.now;
@@ -294,7 +294,7 @@ impl Chip {
             0x2203..=0x2208 => self.signals.write_vector(register, value),
             0x2220..=0x2223 => {
                 self.map.blocks[usize::from(register & 3)] = value;
-                self.map.page = map::Page::NONE;
+                self.map.page = map::PageCache::NONE;
             }
             0x2224 => self.map.main_window = value,
             0x2226 => self.map.main_writes_bw_ram = value,
@@ -465,16 +465,29 @@ impl Side<'_> {
 impl Bus for Side<'_> {
     #[inline(always)]
     fn read(&mut self, address: u32) -> u8 {
-        match map::area(address) {
-            Area::Rom => {
-                self.chip.clock += self.chip.costs.rom;
-                self.chip.map.read_rom(address, self.rom)
+        if address >= 0xC0_0000 || address & 0x40_8000 == 0x8000 {
+            self.chip.clock += self.chip.costs.rom;
+            self.chip.map.read_rom(address, self.rom)
+        } else {
+            let low = address & 0x40_F800;
+            if low == 0 || low == 0x3000 {
+                self.read_i_ram(address as u16)
+            } else {
+                self.read_rest(address)
             }
-            Area::Low(low) if matches!(map::low(low), Low::OwnIRam | Low::IRam) => {
-                self.read_i_ram(low)
-            }
-            _ => self.read_rest(address),
         }
+    }
+
+    #[inline(always)]
+    fn read_program(&mut self, low: u32, high: u32) -> u16 {
+        if low & 0xFFF != 0xFFF
+            && (low >= 0xC0_0000 || low & 0x40_8000 == 0x8000)
+            && let Some(word) = self.chip.map.read_rom_word(low, self.rom)
+        {
+            self.chip.clock += self.chip.costs.rom * 2;
+            return word;
+        }
+        u16::from_le_bytes([self.read(low), self.read(high)])
     }
 
     /// The vectors that registers replace. That reading them takes one cycle is a guess.
@@ -490,11 +503,11 @@ impl Bus for Side<'_> {
 
     #[inline(always)]
     fn write(&mut self, address: u32, value: u8) {
-        match map::area(address) {
-            Area::Low(low) if matches!(map::low(low), Low::OwnIRam | Low::IRam) => {
-                self.write_i_ram(low, value);
-            }
-            _ => self.write_rest(address, value),
+        let low = address & 0x40_F800;
+        if low == 0 || low == 0x3000 {
+            self.write_i_ram(address as u16, value);
+        } else {
+            self.write_rest(address, value);
         }
     }
 

@@ -614,7 +614,7 @@ fn only_the_chip_gives_the_ram_that_it_can_still_have_to_write_to() {
     for (kind, mask, banks) in [(0x15, 0x7F, 0x70..=0x71), (0x35, 0xFF, 0x40..=0x4F)] {
         let file = rom(0x10_0000, Map::LoRom, kind, 5);
         let mut bus = bus_of(&file, Video::Ntsc);
-        assert!(bus.places.iter().all(|place| !matches!(place, Place::Ram(_))));
+        assert!(bus.places_vec().iter().all(|place| !matches!(place, Place::Ram(_))));
         stop_time(&mut bus);
         set(&mut bus, 0x2226, 0x80);
         for bank in 0x40..=0xFF {
@@ -649,7 +649,7 @@ fn a_dsp1_has_its_two_registers_and_leaves_the_rest_of_the_cartridge() {
         let (mut bus, _) = with_chip(map, kind, size, ram);
         let mut plain = with_chip(map, if ram == 0 { 0 } else { 2 }, size, ram).0;
         stop_time(&mut bus);
-        for (page, (place, plain)) in bus.places.iter().zip(&plain.places).enumerate() {
+        for (page, (place, plain)) in bus.places_vec().iter().zip(plain.places_vec()).enumerate() {
             let address = (page << PAGE_BITS) as u32;
             let bank = address >> 16 & 0x7F;
             let is_its = match map {
@@ -657,7 +657,7 @@ fn a_dsp1_has_its_two_registers_and_leaves_the_rest_of_the_cartridge() {
                 Map::LoRom => (0x30..0x40).contains(&bank) && address & 0x8000 != 0,
                 _ => bank < 0x20 && address & 0xE000 == 0x6000,
             };
-            assert_eq!(*place, if is_its { Place::Chip } else { *plain }, "{address:06X}");
+            assert_eq!(*place, if is_its { Place::Chip } else { plain }, "{address:06X}");
         }
         // $4000 * $2000 / 2^15, with a wait before each transfer.
         for value in [0x00, 0x00, 0x40, 0x00, 0x20] {
@@ -749,10 +749,10 @@ fn an_obc1_has_the_ram_at_6000_and_leaves_the_rom() {
     let (mut bus, file) = with_chip(Map::LoRom, 0x25, 0x10_0000, 3);
     stop_time(&mut bus);
     let plain = with_chip(Map::LoRom, 0, 0x10_0000, 0).0;
-    for (page, (place, plain)) in bus.places.iter().zip(&plain.places).enumerate() {
+    for (page, (place, plain)) in bus.places_vec().iter().zip(plain.places_vec()).enumerate() {
         let address = (page << PAGE_BITS) as u32;
         let is_its = address & 0x40_E000 == 0x6000;
-        assert_eq!(*place, if is_its { Place::Chip } else { *plain }, "{address:06X}");
+        assert_eq!(*place, if is_its { Place::Chip } else { plain }, "{address:06X}");
     }
     assert_eq!(bus.load(0x81_8123), file[0x8123]);
     // Sprite 5 has bits 2 and 3 of the second byte.
@@ -768,7 +768,7 @@ fn an_s_rtc_has_two_registers_and_leaves_the_rest_of_the_cartridge() {
     let (mut bus, _) = with_chip(Map::HiRom, 0x55, 0x10_0000, 3);
     stop_time(&mut bus);
     let plain = with_chip(Map::HiRom, 2, 0x10_0000, 3).0;
-    assert_eq!(bus.places, plain.places);
+    assert_eq!(bus.places_vec(), plain.places_vec());
     for value in [0xE, 4, 0xD, 0xE, 0, 5, 4, 3, 2, 1, 2, 1, 1, 8, 5, 9, 9, 0xD] {
         bus.store(0x2801, value);
     }
@@ -791,15 +791,16 @@ fn a_chip_that_has_the_cartridge_leaves_nothing_to_the_plain_map() {
         let mut file = rom(size, Map::LoRom, kind, 5);
         file[0x7FBF] = sub;
         let bus = bus_of(&file, Video::Ntsc);
-        for (page, place) in bus.places.iter().enumerate() {
+        let places = bus.places_vec();
+        for (page, place) in places.iter().enumerate() {
             let address = page << PAGE_BITS;
             assert!(!matches!(place, Place::Rom(_) | Place::Ram(_)), "{kind:02X}: {address:06X}");
         }
         let is_chips =
             |place: &Place| matches!(place, Place::Chip | Place::ChipRom(_) | Place::ChipRam(_));
-        assert!(bus.places.iter().any(is_chips));
+        assert!(places.iter().any(is_chips));
         // The Cx4 has all of the cartridge's addresses, and says itself where nothing is.
-        assert_eq!(bus.places.contains(&Place::Open), kind != 0xF3, "{kind:02X}");
+        assert_eq!(places.contains(&Place::Open), kind != 0xF3, "{kind:02X}");
     }
 }
 
@@ -809,7 +810,7 @@ fn a_game_without_a_chip_has_no_time_for_one() {
     assert!(bus.chip.is_none() && bus.chip_at == NEVER);
     let is_chips =
         |place: &Place| matches!(place, Place::Chip | Place::ChipRom(_) | Place::ChipRam(_));
-    assert!(!bus.places.iter().any(is_chips));
+    assert!(!bus.places_vec().iter().any(is_chips));
 }
 
 /// The kinds of cartridges whose chip has everything: the kind, the kind below it, the size, registers
@@ -861,11 +862,11 @@ fn what_is_read_and_written_without_the_chip_is_what_the_chip_gives() {
             for _ in 0..4 {
                 let page = random(PAGES as u32);
                 let address = page << PAGE_BITS | random(1 << PAGE_BITS);
-                if bus.places[page as usize] == Place::ChipNew {
+                if bus.place_at(page as usize) == Place::ChipNew {
                     bus.load(page << PAGE_BITS);
                     found += 1;
                 }
-                let (which, plain) = match bus.places[page as usize] {
+                let (which, plain) = match bus.place_at(page as usize) {
                     Place::ChipRom(_) => (0, bus.chip_left.rom),
                     Place::ChipRam(_) => (1, bus.chip_left.ram),
                     _ => continue,
@@ -1020,7 +1021,7 @@ fn two_bytes_of_the_program_are_read_as_one_after_the_other_also_when_something_
         let in_memory = (address >> 16 == 0x7E).then_some(address as usize & 0xFFFF);
         let was = in_memory.map(|at| [bus.main[at], bus.main[at + 1]]);
         let is_plain =
-            matches!(bus.places[(address >> PAGE_BITS) as usize], Place::Main(_) | Place::Rom(_));
+            matches!(bus.place_at((address >> PAGE_BITS) as usize), Place::Main(_) | Place::Rom(_));
         let quiet = bus.clock + bus.clocks(address) < bus.next;
         at_once += u32::from(is_plain && quiet && address & OFFSET != OFFSET);
         let bytes = [one.read(address), one.read(high)];

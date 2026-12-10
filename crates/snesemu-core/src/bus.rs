@@ -75,6 +75,37 @@ const PADS_GRID: u64 = 256;
 /// How long TIMEUP's flag cannot be cleared.
 const TIMEUP_HELD: u64 = 4;
 
+/// Packed page table entry (`start | kind | speed`), combining address mapping and bus speed in
+/// one 4-byte lookup (8 KB total for all 2,048 pages).
+///
+/// - Bits `0..4`: access clocks (`6`, `8`, or `0` for `$4000-$5FFF` variable-speed register page).
+/// - Bits `4..8`: `KIND_*` tag.
+/// - Bits `13..32`: page-aligned start offset in main memory, ROM, or RAM (`start & OFFSET == 0`).
+pub(super) const SPEED_MASK: u32 = 0x0F;
+pub(super) const KIND_MASK: u32 = 0xF0;
+pub(super) const START_MASK: u32 = !OFFSET;
+
+pub(super) const KIND_MAIN: u32 = 0x00;
+pub(super) const KIND_ROM: u32 = 0x10;
+pub(super) const KIND_CHIP_ROM: u32 = 0x20;
+pub(super) const KIND_RAM: u32 = 0x30;
+pub(super) const KIND_CHIP_RAM: u32 = 0x40;
+pub(super) const KIND_REGISTERS: u32 = 0x50;
+pub(super) const KIND_CHIP: u32 = 0x60;
+pub(super) const KIND_CHIP_NEW: u32 = 0x70;
+pub(super) const KIND_OPEN: u32 = 0x80;
+/// ROM page whose size is not a full 8 KB (only possible for non-page-multiple ROM sizes).
+pub(super) const KIND_ROM_PARTIAL: u32 = 0x90;
+
+#[inline(always)]
+pub(super) fn clocks_from(entry: u32, address: u32) -> u64 {
+    match entry & SPEED_MASK {
+        0 if address & 0xFE00 == 0x4000 => 12,
+        0 => 6,
+        clocks => u64::from(clocks),
+    }
+}
+
 /// What a page of addresses has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -92,6 +123,7 @@ enum Place {
     /// The same for the RAM.
     ChipRam(u32),
     /// [`Place::ChipRom`] somewhere else, as the chip's banks have changed. The next read finds where.
+    #[cfg(test)]
     ChipNew,
     Open,
 }
@@ -103,6 +135,57 @@ impl Place {
             Some(Direct::Rom(start)) => Self::ChipRom(start),
             Some(Direct::Ram(start)) => Self::ChipRam(start),
             None => Self::Chip,
+        }
+    }
+
+    fn encode(self, rom_size: usize) -> u32 {
+        match self {
+            Self::Main(start) => {
+                debug_assert_eq!(start & OFFSET, 0);
+                start | KIND_MAIN
+            }
+            Self::Rom(start) => {
+                debug_assert_eq!(start & OFFSET, 0);
+                if start as usize + (1 << PAGE_BITS) <= rom_size {
+                    start | KIND_ROM
+                } else {
+                    start | KIND_ROM_PARTIAL
+                }
+            }
+            Self::Ram(start) => {
+                debug_assert_eq!(start & OFFSET, 0);
+                start | KIND_RAM
+            }
+            Self::Registers => KIND_REGISTERS,
+            Self::Chip => KIND_CHIP,
+            Self::ChipRom(start) => {
+                debug_assert_eq!(start & OFFSET, 0);
+                debug_assert!(start as usize + (1 << PAGE_BITS) <= rom_size);
+                start | KIND_CHIP_ROM
+            }
+            Self::ChipRam(start) => {
+                debug_assert_eq!(start & OFFSET, 0);
+                start | KIND_CHIP_RAM
+            }
+            #[cfg(test)]
+            Self::ChipNew => KIND_CHIP_NEW,
+            Self::Open => KIND_OPEN,
+        }
+    }
+
+    #[cfg(test)]
+    fn decode(entry: u32) -> Self {
+        let start = entry & START_MASK;
+        match entry & KIND_MASK {
+            KIND_MAIN => Self::Main(start),
+            KIND_ROM | KIND_ROM_PARTIAL => Self::Rom(start),
+            KIND_RAM => Self::Ram(start),
+            KIND_REGISTERS => Self::Registers,
+            KIND_CHIP => Self::Chip,
+            KIND_CHIP_ROM => Self::ChipRom(start),
+            KIND_CHIP_RAM => Self::ChipRam(start),
+            KIND_CHIP_NEW => Self::ChipNew,
+            _ => Self::Open,
         }
     }
 }
@@ -134,9 +217,8 @@ pub struct Bus {
     main: Box<[u8; MAIN_MEMORY]>,
     /// WMADD.
     main_address: u32,
-    places: Box<[Place; PAGES]>,
-    /// How many clocks an access takes. For registers it is 0, as it depends on which one it is.
-    speeds: Box<[u8; PAGES]>,
+    /// Packed place + access speed per 8 KB page (`start | KIND_* | speed`).
+    pages: Box<[u32; PAGES]>,
 
     pub(crate) cartridge: Cartridge,
     pub(crate) chip: Option<Chip>,
@@ -201,8 +283,7 @@ impl Bus {
             open_bus: 0,
             main: Box::new([fill; MAIN_MEMORY]),
             main_address: 0,
-            places: Box::new([Place::Open; PAGES]),
-            speeds: Box::new([8; PAGES]),
+            pages: Box::new([KIND_OPEN | 8; PAGES]),
             chip,
             chip_at: NEVER,
             chip_irq: false,
@@ -277,12 +358,13 @@ impl Bus {
     }
 
     fn map(&mut self) {
-        for (page, place) in self.places.iter_mut().enumerate() {
+        let rom_size = self.cartridge.rom_size();
+        for (page, slot) in self.pages.iter_mut().enumerate() {
             let address = (page << PAGE_BITS) as u32;
             let (bank, low) = (address >> 16, address & 0xFFFF);
             let chip = self.chip.as_ref().filter(|chip| chip.answers(address));
             let chip = chip.map(|chip| Place::of_chip(chip, &self.cartridge, address));
-            *place = match (bank, low) {
+            let place = match (bank, low) {
                 (0x7E..=0x7F, _) => Place::Main(address & 0x1_FFFF),
                 (0x00..=0x3F | 0x80..=0xBF, 0x0000) => Place::Main(0),
                 (0x00..=0x3F | 0x80..=0xBF, 0x2000 | 0x4000) => Place::Registers,
@@ -296,20 +378,22 @@ impl Bus {
                     Page::Nothing => Place::Open,
                 },
             };
+            *slot = place.encode(rom_size) | (*slot & SPEED_MASK);
         }
     }
 
     /// Writes MEMSEL ("Memory Mapping").
     fn set_fast_rom(&mut self, fast: bool) {
-        for (page, speed) in self.speeds.iter_mut().enumerate() {
+        for (page, slot) in self.pages.iter_mut().enumerate() {
             let address = (page << PAGE_BITS) as u32;
             let (bank, low) = (address >> 16, address & 0xFFFF);
-            *speed = match (bank, low) {
+            let speed: u32 = match (bank, low) {
                 (0x00..=0x3F | 0x80..=0xBF, 0x2000) => 6,
                 (0x00..=0x3F | 0x80..=0xBF, 0x4000) => 0,
                 (0x80..=0xBF, 0x8000..) | (0xC0..=0xFF, _) if fast => 6,
                 _ => 8,
             };
+            *slot = (*slot & !SPEED_MASK) | speed;
         }
     }
 
@@ -319,7 +403,12 @@ impl Bus {
     pub(crate) fn arm(&mut self) {
         self.event =
             self.line_end.min(self.nmi_at).min(self.irq_at).min(self.pads_at).min(self.chip_at);
-        self.pause = self.event.min(self.refresh_at).min(self.hdma_at);
+        let hdma = if self.dma.hdma == 0 && self.hdma_at != self.line.start + at::HDMA_SETUP {
+            NEVER
+        } else {
+            self.hdma_at
+        };
+        self.pause = self.event.min(self.refresh_at).min(hdma);
         self.next = if self.dma.started != 0 { 0 } else { self.pause };
     }
 
@@ -514,9 +603,9 @@ impl Bus {
     /// The ROM is somewhere else. Some games do this often, and then use only a few of these pages.
     #[cold]
     fn change_banks(&mut self) {
-        for place in self.places.iter_mut() {
-            if let Place::ChipRom(_) = place {
-                *place = Place::ChipNew;
+        for slot in self.pages.iter_mut() {
+            if *slot & KIND_MASK == KIND_CHIP_ROM {
+                *slot = KIND_CHIP_NEW | (*slot & SPEED_MASK);
             }
         }
     }
@@ -526,8 +615,10 @@ impl Bus {
     #[inline(never)]
     fn read_new_page(&mut self, address: u32) -> u8 {
         if let Some(chip) = &self.chip {
-            let page = (address >> PAGE_BITS) as usize % PAGES;
-            self.places[page] = Place::of_chip(chip, &self.cartridge, address & !OFFSET);
+            let page = (address >> PAGE_BITS) as usize & (PAGES - 1);
+            let encoded = Place::of_chip(chip, &self.cartridge, address & !OFFSET)
+                .encode(self.cartridge.rom_size());
+            self.pages[page] = encoded | (self.pages[page] & SPEED_MASK);
         }
         self.read_chip(address)
     }
@@ -627,65 +718,78 @@ impl Bus {
     /// Reads a byte, without its time.
     #[inline(always)]
     pub(crate) fn load(&mut self, address: u32) -> u8 {
+        let entry = self.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        self.load_entry(entry, address)
+    }
+
+    #[inline(always)]
+    fn load_entry(&mut self, entry: u32, address: u32) -> u8 {
         let offset = address & OFFSET;
-        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
-            Place::Main(start) => self.main[(start + offset) as usize % MAIN_MEMORY],
-            Place::Rom(start) => self.cartridge.rom(start + offset).unwrap_or(self.open_bus),
-            Place::ChipRom(start) if self.chip_left.rom => {
-                self.cartridge.rom(start + offset).unwrap_or(self.open_bus)
+        match entry & KIND_MASK {
+            KIND_MAIN => self.main[((entry & START_MASK) | offset) as usize & (MAIN_MEMORY - 1)],
+            KIND_ROM => self.cartridge.rom_byte((entry & START_MASK) | offset),
+            KIND_CHIP_ROM if self.chip_left.rom => {
+                self.cartridge.rom_byte((entry & START_MASK) | offset)
             }
-            _ => self.load_other(address),
+            _ => self.load_other(entry, address),
         }
     }
 
     /// Reads a byte that is not in main memory or the ROM.
     #[inline(never)]
-    fn load_other(&mut self, address: u32) -> u8 {
-        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
-            Place::Ram(start) => self.cartridge.ram(start + (address & OFFSET)),
-            Place::Registers => self.read_register(address as u16),
-            Place::ChipRam(start) if self.chip_left.ram => {
-                self.cartridge.ram(start + (address & OFFSET))
+    pub(super) fn load_other(&mut self, entry: u32, address: u32) -> u8 {
+        match entry & KIND_MASK {
+            KIND_RAM => self.cartridge.ram((entry & START_MASK) | (address & OFFSET)),
+            KIND_REGISTERS => self.read_register(address as u16),
+            KIND_CHIP_RAM if self.chip_left.ram => {
+                self.cartridge.ram((entry & START_MASK) | (address & OFFSET))
             }
-            Place::Chip | Place::ChipRom(_) | Place::ChipRam(_) => self.read_chip(address),
-            Place::ChipNew => self.read_new_page(address),
-            Place::Main(_) | Place::Rom(_) | Place::Open => self.open_bus,
+            KIND_CHIP | KIND_CHIP_ROM | KIND_CHIP_RAM => self.read_chip(address),
+            KIND_CHIP_NEW => self.read_new_page(address),
+            KIND_ROM_PARTIAL => self
+                .cartridge
+                .rom((entry & START_MASK) | (address & OFFSET))
+                .unwrap_or(self.open_bus),
+            _ => self.open_bus,
         }
     }
 
     /// Writes a byte, without its time.
     #[inline(always)]
     pub(crate) fn store(&mut self, address: u32, value: u8) {
+        let entry = self.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        self.store_entry(entry, address, value);
+    }
+
+    #[inline(always)]
+    fn store_entry(&mut self, entry: u32, address: u32, value: u8) {
         let offset = address & OFFSET;
-        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
-            Place::Main(start) => self.main[(start + offset) as usize % MAIN_MEMORY] = value,
-            _ => self.store_other(address, value),
+        if entry & KIND_MASK == KIND_MAIN {
+            self.main[((entry & START_MASK) | offset) as usize & (MAIN_MEMORY - 1)] = value;
+        } else {
+            self.store_other(entry, address, value);
         }
     }
 
     /// Writes a byte that is not in main memory.
     #[inline(never)]
-    fn store_other(&mut self, address: u32, value: u8) {
-        match self.places[(address >> PAGE_BITS) as usize % PAGES] {
-            Place::Ram(start) => self.cartridge.set_ram(start + (address & OFFSET), value),
-            Place::Registers => self.write_register(address as u16, value),
-            Place::ChipRam(start) if self.chip_left.ram => {
-                self.cartridge.set_ram(start + (address & OFFSET), value);
+    pub(super) fn store_other(&mut self, entry: u32, address: u32, value: u8) {
+        match entry & KIND_MASK {
+            KIND_RAM => self.cartridge.set_ram((entry & START_MASK) | (address & OFFSET), value),
+            KIND_REGISTERS => self.write_register(address as u16, value),
+            KIND_CHIP_RAM if self.chip_left.ram => {
+                self.cartridge.set_ram((entry & START_MASK) | (address & OFFSET), value);
             }
-            Place::Chip | Place::ChipRom(_) | Place::ChipRam(_) | Place::ChipNew => {
+            KIND_CHIP | KIND_CHIP_ROM | KIND_CHIP_RAM | KIND_CHIP_NEW => {
                 self.write_chip(address, value);
             }
-            Place::Main(_) | Place::Rom(_) | Place::Open => {}
+            _ => {}
         }
     }
 
     #[inline(always)]
     fn clocks(&self, address: u32) -> u64 {
-        match self.speeds[(address >> PAGE_BITS) as usize % PAGES] {
-            0 if address & 0xFE00 == 0x4000 => 12,
-            0 => 6,
-            clocks => clocks.into(),
-        }
+        clocks_from(self.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)], address)
     }
 
     #[inline(never)]
@@ -765,7 +869,16 @@ impl Bus {
                 self.dma.start(value);
                 self.arm();
             }
-            0x420C => self.dma.hdma = value,
+            0x420C => {
+                if self.dma.hdma == 0
+                    && self.hdma_at != self.line.start + at::HDMA_SETUP
+                    && self.clock >= self.hdma_at
+                {
+                    self.hdma_at = NEVER;
+                }
+                self.dma.hdma = value;
+                self.arm();
+            }
             0x420D => self.set_fast_rom(value & 1 != 0),
             0x4300..=0x437F => {
                 self.dma.write(address, value);
@@ -869,13 +982,24 @@ impl Bus {
     pub(crate) fn main_memory_mut(&mut self) -> &mut [u8] {
         &mut *self.main
     }
+
+    #[cfg(test)]
+    fn places_vec(&self) -> Vec<Place> {
+        self.pages.iter().map(|&entry| Place::decode(entry)).collect()
+    }
+
+    #[cfg(test)]
+    fn place_at(&self, page: usize) -> Place {
+        Place::decode(self.pages[page])
+    }
 }
 
 impl snes_65816::Bus for Bus {
     #[inline(always)]
     fn read(&mut self, address: u32) -> u8 {
-        self.begin(self.clocks(address));
-        self.open_bus = self.load(address);
+        let entry = self.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        self.begin(clocks_from(entry, address));
+        self.open_bus = self.load_entry(entry, address);
         self.open_bus
     }
 
@@ -883,19 +1007,21 @@ impl snes_65816::Bus for Bus {
     #[inline(always)]
     fn read_program(&mut self, low: u32, high: u32) -> u16 {
         let offset = low & OFFSET;
-        let clocks = self.clocks(low);
+        let entry = self.pages[(low >> PAGE_BITS) as usize & (PAGES - 1)];
+        let clocks = clocks_from(entry, low);
         // Both are in the same page, as a bank ends where a page does.
         if offset != OFFSET && self.clock + clocks < self.next {
-            let word = match self.places[(low >> PAGE_BITS) as usize % PAGES] {
-                Place::Main(start) => {
-                    let at = (start + offset) as usize;
-                    self.main.get(at..at + 2).and_then(|bytes| bytes.try_into().ok())
+            let word = match entry & KIND_MASK {
+                KIND_MAIN => {
+                    let at = ((entry & START_MASK) | offset) as usize;
+                    Some([self.main[at], self.main[at + 1]])
                 }
-                Place::Rom(start) => self.cartridge.rom_word(start + offset),
+                KIND_ROM => Some(self.cartridge.rom_word_fast((entry & START_MASK) | offset)),
                 // Only a write or an event could change this, and there is none.
-                Place::ChipRom(start) if self.chip_left.rom => {
-                    self.cartridge.rom_word(start + offset)
+                KIND_CHIP_ROM if self.chip_left.rom => {
+                    Some(self.cartridge.rom_word_fast((entry & START_MASK) | offset))
                 }
+                KIND_ROM_PARTIAL => self.cartridge.rom_word((entry & START_MASK) | offset),
                 _ => None,
             };
             if let Some(word) = word {
@@ -909,7 +1035,8 @@ impl snes_65816::Bus for Bus {
     }
 
     fn read_vector(&mut self, address: u32) -> u8 {
-        self.begin(self.clocks(address));
+        let entry = self.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        self.begin(clocks_from(entry, address));
         let replaced = self.chip.as_mut().and_then(|chip| {
             let (rom, ram) = self.cartridge.memories();
             chip.vector(address, self.clock, rom, ram)
@@ -921,9 +1048,10 @@ impl snes_65816::Bus for Bus {
 
     #[inline(always)]
     fn write(&mut self, address: u32, value: u8) {
-        self.begin(self.clocks(address));
+        let entry = self.pages[(address >> PAGE_BITS) as usize & (PAGES - 1)];
+        self.begin(clocks_from(entry, address));
         self.open_bus = value;
-        self.store(address, value);
+        self.store_entry(entry, address, value);
     }
 
     #[inline(always)]

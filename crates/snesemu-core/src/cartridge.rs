@@ -311,6 +311,19 @@ impl Cartridge {
         self.rom.get(at as usize).copied()
     }
 
+    /// A byte of the ROM in a full mapped 8 KB page (guaranteed in-bounds).
+    #[inline(always)]
+    pub(crate) fn rom_byte(&self, at: u32) -> u8 {
+        self.rom[at as usize]
+    }
+
+    /// Two bytes of the ROM in a full mapped 8 KB page (guaranteed in-bounds when `offset < OFFSET`).
+    #[inline(always)]
+    pub(crate) fn rom_word_fast(&self, at: u32) -> [u8; 2] {
+        let i = at as usize;
+        [self.rom[i], self.rom[i + 1]]
+    }
+
     /// Two bytes of the ROM.
     #[inline(always)]
     pub(crate) fn rom_word(&self, at: u32) -> Option<[u8; 2]> {
