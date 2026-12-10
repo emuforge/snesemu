@@ -124,6 +124,14 @@ impl Block<'_> {
                 let count = next.min(first - sample);
                 voice.position += count as u16 * base;
                 sample += count;
+            } else if modulator.is_none() {
+                let mut pos = voice.position;
+                while sample < samples && pos < 0x4000 {
+                    raw[sample] = interpolated(&window, pos);
+                    pos = (pos + base).min(0x7FFF);
+                    sample += 1;
+                }
+                voice.position = pos;
             } else {
                 while sample < samples && voice.position < 0x4000 {
                     if sample >= first {
@@ -293,6 +301,8 @@ impl Dsp {
         let mut mix = [[0i16; BLOCK]; 2];
         let mut echo_mix = [[0i16; BLOCK]; 2];
         let mut output = [0i16; BLOCK];
+        let mut raw = [0i16; BLOCK];
+        let mut levels = [0u16; BLOCK];
         let mut pending = (0, 0);
         let written = Written { start: echo_start, bytes };
         let mut block = Block { ram, directory: self.directory, written, samples };
@@ -320,7 +330,9 @@ impl Dsp {
             let first = if in_mix || in_echo || modulates { 0 } else { samples.saturating_sub(2) };
             let is_noise = self.noise_enabled & bit != 0;
 
-            let mut raw = if is_noise { noises } else { [0; BLOCK] };
+            if is_noise {
+                raw[..samples].copy_from_slice(&noises[..samples]);
+            }
             let plays_from = if idle || is_noise { samples } else { first };
             let played = block.play(voice, base, modulator.as_ref(), plays_from, &mut raw);
             if played.conflict {
@@ -330,19 +342,21 @@ impl Dsp {
                 return Err(samples);
             }
 
-            let mut levels = [0; BLOCK];
             if !idle {
                 let counter = envelope::counter_after(self.counter, usize::from(index == 0));
                 let (before, after) = levels[..samples].split_at_mut(played.stops);
                 voice.envelope.fill(adsr1, second, counter, before);
-                if let Some(level) = after.first_mut() {
-                    *level = voice.envelope.level;
+                if let Some((first_after, rest_after)) = after.split_first_mut() {
+                    *first_after = voice.envelope.level;
                     voice.envelope.stop();
+                    rest_after.fill(0);
                 }
-                for ((raw, level), output) in
-                    raw[..samples].iter().zip(&levels[..samples]).zip(&mut output[..samples])
+                for ((&r, &level), out_slot) in raw[first..samples]
+                    .iter()
+                    .zip(&levels[first..samples])
+                    .zip(&mut output[first..samples])
                 {
-                    *output = ((i32::from(*raw) * i32::from(*level)) >> 11) as i16;
+                    *out_slot = ((i32::from(r) * i32::from(level)) >> 11) as i16;
                 }
             } else {
                 output[..samples].fill(0);
@@ -357,7 +371,7 @@ impl Dsp {
                 output.copy_within(0..samples - 1, 1);
                 output[0] = old_output;
                 pending = (last, volume_left);
-                levels[samples - 1]
+                if idle { 0 } else { levels[samples - 1] }
             } else {
                 voice.envelope.level
             };
@@ -379,8 +393,12 @@ impl Dsp {
             let silent = idle && (index != 0 || old_output == 0);
             for (wanted, mix) in [(in_mix, &mut mix), (in_echo, &mut echo_mix)] {
                 if wanted && !silent {
-                    add(&output[skip..samples], volume_left, &mut mix[LEFT][skip..samples]);
-                    add(&output[..samples], volume_right, &mut mix[RIGHT][..samples]);
+                    if volume_left != 0 {
+                        add(&output[skip..samples], volume_left, &mut mix[LEFT][skip..samples]);
+                    }
+                    if volume_right != 0 {
+                        add(&output[..samples], volume_right, &mut mix[RIGHT][..samples]);
+                    }
                 }
             }
         }
@@ -409,8 +427,9 @@ impl Dsp {
         let mut filtered = [[0i16; BLOCK]; 2];
         if writes && !moves {
             // Each sample reads what the one before wrote, and both sides are read first.
+            let mut one = [[0i16; BLOCK]; 2];
             for sample in 0..samples {
-                let one = self.echo_samples(1, echo_start, false, filters, ram);
+                self.echo_samples(1, echo_start, false, filters, ram, &mut one);
                 for side in [LEFT, RIGHT] {
                     let value = one[side][0];
                     filtered[side][sample] = value;
@@ -418,10 +437,10 @@ impl Dsp {
                 }
             }
         } else {
-            filtered = self.echo_samples(samples, echo_start, moves, filters, ram);
+            self.echo_samples(samples, echo_start, moves, filters, ram, &mut filtered);
             if writes {
                 for side in [LEFT, RIGHT] {
-                    let made = echo_mix[side].iter().zip(&filtered[side]).take(samples);
+                    let made = echo_mix[side][..samples].iter().zip(&filtered[side][..samples]);
                     for (entry, (&mix, &filtered)) in made.enumerate() {
                         write(ram, entry, side, mix, filtered);
                     }
@@ -429,20 +448,26 @@ impl Dsp {
             }
         }
         if self.sound {
-            let mut sounds = [[0i16; BLOCK]; 2];
-            for side in [LEFT, RIGHT] {
-                let main = i32::from(self.registers[MVOLL + side * 16] as i8);
-                let echo = i32::from(self.registers[EVOLL + side * 16] as i8);
-                if audible {
-                    let mixed = mix[side].iter().zip(&filtered[side]);
-                    for (sound, (&mix, &filtered)) in sounds[side].iter_mut().zip(mixed) {
-                        let sum = volume(mix.into(), main) + volume(filtered.into(), echo);
-                        *sound = clamp16(sum) as i16;
-                    }
+            if audible {
+                let main_l = i32::from(self.registers[MVOLL] as i8);
+                let main_r = i32::from(self.registers[MVOLL + 16] as i8);
+                let echo_l = i32::from(self.registers[EVOLL] as i8);
+                let echo_r = i32::from(self.registers[EVOLL + 16] as i8);
+                for sample in 0..samples {
+                    let left = clamp16(
+                        volume(mix[LEFT][sample].into(), main_l)
+                            + volume(filtered[LEFT][sample].into(), echo_l),
+                    ) as i16;
+                    let right = clamp16(
+                        volume(mix[RIGHT][sample].into(), main_r)
+                            + volume(filtered[RIGHT][sample].into(), echo_r),
+                    ) as i16;
+                    out(left, right);
                 }
-            }
-            for (&left, &right) in sounds[LEFT].iter().zip(&sounds[RIGHT]).take(samples) {
-                out(left, right);
+            } else {
+                for _ in 0..samples {
+                    out(0, 0);
+                }
             }
         }
 
@@ -473,8 +498,8 @@ impl Dsp {
         moves: bool,
         filters: bool,
         ram: &mut [u8; RAM_SIZE],
-    ) -> [[i16; BLOCK]; 2] {
-        let mut filtered = [[0i16; BLOCK]; 2];
+        filtered: &mut [[i16; BLOCK]; 2],
+    ) {
         let newest = usize::from(self.echo.newest);
         // Without the filter, only the last eight are kept.
         let first = if filters { 0 } else { samples.saturating_sub(8) };
@@ -494,29 +519,29 @@ impl Dsp {
                 history[(newest + 1 + sample) % 8] = inputs[7 + sample];
             }
             if filters {
-                let filtered = &mut filtered[side][..samples];
+                let out = &mut filtered[side][..samples];
+                out.fill(0);
                 for tap in 0..7 {
                     let by = i32::from(self.registers[tap << 4 | FIR] as i8);
                     if by == 0 {
                         continue;
                     }
-                    for (sum, &x) in filtered.iter_mut().zip(&inputs[tap..]) {
+                    for (sum, &x) in out.iter_mut().zip(&inputs[tap..tap + samples]) {
                         *sum = sum.wrapping_add(((i32::from(x) * by) >> 6) as i16);
                     }
                 }
                 let by = i32::from(self.registers[7 << 4 | FIR] as i8);
                 if by == 0 {
-                    for sum in filtered.iter_mut() {
+                    for sum in out.iter_mut() {
                         *sum &= !1;
                     }
                 } else {
-                    for (sum, &x) in filtered.iter_mut().zip(&inputs[7..]) {
+                    for (sum, &x) in out.iter_mut().zip(&inputs[7..7 + samples]) {
                         *sum = sum.saturating_add(((i32::from(x) * by) >> 6) as i16) & !1;
                     }
                 }
             }
         }
         self.echo.newest = ((newest + samples) % 8) as u8;
-        filtered
     }
 }

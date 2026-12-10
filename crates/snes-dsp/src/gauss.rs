@@ -42,7 +42,20 @@ const fn make() -> [i16; 512] {
 }
 
 /// The 512 entries.
+#[cfg(test)]
 pub(crate) static TABLE: [i16; 512] = make();
+
+/// The four weights for each fraction `0..256`, packed contiguously for one 64-bit load.
+static WEIGHTS: [[i16; 4]; 256] = {
+    let table = make();
+    let mut packed = [[0; 4]; 256];
+    let mut f = 0;
+    while f < 256 {
+        packed[f] = [table[255 - f], table[511 - f], table[256 + f], table[f]];
+        f += 1;
+    }
+    packed
+};
 
 /// Makes one 15-bit sample from four, with the oldest first. `fraction` is how far it is from
 /// the second to the third, in 1/256.
@@ -53,13 +66,14 @@ pub(crate) static TABLE: [i16; 512] = make();
 /// each product to 15 bits. That can give another lowest bit. fullsnes gives the width of
 /// each step, and the FIR filter, where the two agree, also drops its lowest bit
 /// at the end.
-#[inline]
+#[inline(always)]
 pub(crate) fn interpolate(samples: [i16; 4], fraction: usize) -> i32 {
-    let product = |entry: usize, sample: i16| (i32::from(TABLE[entry]) * i32::from(sample)) >> 10;
-    let sum = product(255 - fraction, samples[0])
-        + product(511 - fraction, samples[1])
-        + product(256 + fraction, samples[2]);
-    crate::clamp16(i32::from(sum as i16) + product(fraction, samples[3])) >> 1
+    let [w0, w1, w2, w3] = WEIGHTS[fraction & 0xFF];
+    let sum = ((i32::from(w0) * i32::from(samples[0])) >> 10)
+        + ((i32::from(w1) * i32::from(samples[1])) >> 10)
+        + ((i32::from(w2) * i32::from(samples[2])) >> 10);
+    let last = (i32::from(w3) * i32::from(samples[3])) >> 10;
+    crate::clamp16(i32::from(sum as i16) + last) >> 1
 }
 
 #[cfg(test)]
