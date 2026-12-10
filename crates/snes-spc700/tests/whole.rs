@@ -63,6 +63,12 @@ fn a_whole_instruction_is_the_same_as_its_cycles_for_every_opcode() {
             assert_eq!(cpu, other, "{opcode:02X}");
             assert_eq!(memory, other_memory, "{opcode:02X}");
             assert!(cpu.at_instruction_start() || cpu.is_halted(), "{opcode:02X}");
+            let fetched = memory.calls[0].2;
+            assert!(
+                cycles <= u32::from(Spc700::max_cycles(fetched)),
+                "{fetched:02X}: {cycles} > {}",
+                Spc700::max_cycles(fetched)
+            );
             longest = longest.max(cycles);
         }
     }

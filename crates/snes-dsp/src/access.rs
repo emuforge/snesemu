@@ -94,7 +94,7 @@ struct Walk<'a> {
     ram: &'a [u8; RAM_SIZE],
     /// The address of the loop address, unless it is not certain which one will be used.
     loop_entry: Option<u16>,
-    pages: Pages,
+    pages: &'a mut Pages,
 }
 
 impl Walk<'_> {
@@ -228,7 +228,7 @@ impl Dsp {
 
         let entry = |loops| directory_entry(self.directory, voice.source, loops);
         let certain = self.directory == self.registers[DIR] && voice.source == own[SRCN];
-        let mut walk = Walk { ram, loop_entry: certain.then(|| entry(true)), pages: *pages };
+        let mut walk = Walk { ram, loop_entry: certain.then(|| entry(true)), pages };
         // Between S3b and S4, the header was loaded, and the one in RAM can be another.
         let loaded =
             if index == 0 { self.step > 25 } else { usize::from(self.step) == index * 3 - 1 };
@@ -250,7 +250,6 @@ impl Dsp {
                 return false;
             }
         }
-        *pages = walk.pages;
         true
     }
 

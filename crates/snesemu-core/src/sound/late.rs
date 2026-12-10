@@ -17,7 +17,7 @@ use snes_dsp::{Access, Dsp, EchoBytes, Pages, STEPS};
 use super::{Rest, SAMPLES};
 
 /// How many samples it looks ahead.
-const AHEAD: u32 = 32;
+const AHEAD: u32 = 64;
 
 /// How far the S-DSP is behind, and which memory it could use. This is found ahead, so it is not in a state.
 #[derive(Clone, Debug)]
@@ -112,6 +112,47 @@ impl Rest {
         self.late.until = self.late.steps + u64::from(AHEAD * u32::from(STEPS));
         self.late.used = Pages([used(0), used(1), used(2), used(3)]);
         self.late.access = access;
+        self.sync_flags();
+    }
+
+    /// Updates the fast page-flag tables from `late`, `boot`, and `test`.
+    pub(super) fn sync_flags(&mut self) {
+        self.sync_read_flags();
+        self.sync_write_flags();
+    }
+
+    pub(super) fn sync_read_flags(&mut self) {
+        let writes = self.late.access.writes.0;
+        if writes == [u64::MAX; 4] {
+            self.read_flags.fill(1);
+            return;
+        }
+        self.read_flags.fill(0);
+        for (word_idx, mut word) in writes.into_iter().enumerate() {
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                self.read_flags[word_idx * 64 + bit] = 1;
+                word &= word - 1;
+            }
+        }
+        if self.boot {
+            self.read_flags[0xFF] = 1;
+        }
+    }
+
+    pub(super) fn sync_write_flags(&mut self) {
+        if self.test & 0x02 == 0 || self.late.used.0 == [u64::MAX; 4] {
+            self.write_flags.fill(1);
+            return;
+        }
+        self.write_flags.fill(0);
+        for (word_idx, mut word) in self.late.used.0.into_iter().enumerate() {
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                self.write_flags[word_idx * 64 + bit] = 1;
+                word &= word - 1;
+            }
+        }
     }
 
     /// Before memory is read on a page that the echo could write.
@@ -140,6 +181,7 @@ impl Rest {
             self.catch_up_to(self.now + 1);
             if access.voices.contains(address) {
                 self.late.forget();
+                self.sync_flags();
             }
         }
     }

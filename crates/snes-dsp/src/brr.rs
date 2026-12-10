@@ -14,15 +14,41 @@ pub(crate) const LOOP: u8 = 2;
 #[inline]
 pub(crate) fn decode(header: u8, bytes: [u8; 2], ring: &mut [i16; 12], at: usize) {
     let shift = header >> 4;
-    let mut old = i32::from(ring[(at + 11) % 12]);
-    let mut older = i32::from(ring[(at + 10) % 12]);
+    let (older_idx, old_idx) = if at == 0 { (10, 11) } else { (at - 2, at - 1) };
+    let old = i32::from(ring[old_idx]);
+    let older = i32::from(ring[older_idx]);
     let nibbles = i32::from(i16::from_be_bytes(bytes));
-    for n in 0..4 {
-        let nibble = (nibbles << (16 + 4 * n)) >> 28;
-        // Shifts above 12 leave only the sign, at the place it has with 12.
-        let input = if shift <= 12 { (nibble << shift) >> 1 } else { (nibble >> 3) << 11 };
+    let raw = [
+        (nibbles << 16) >> 28,
+        (nibbles << 20) >> 28,
+        (nibbles << 24) >> 28,
+        (nibbles << 28) >> 28,
+    ];
+    // Shifts above 12 leave only the sign, at the place it has with 12.
+    let inputs = if shift <= 12 {
+        raw.map(|n| (n << shift) >> 1)
+    } else {
+        raw.map(|n| (n >> 3) << 11)
+    };
+    let out: &mut [i16; 4] = (&mut ring[at..at + 4]).try_into().expect("4 samples");
+    match (header >> 2) & 3 {
+        0 => decode_filter::<0>(inputs, old, older, out),
+        1 => decode_filter::<1>(inputs, old, older, out),
+        2 => decode_filter::<2>(inputs, old, older, out),
+        _ => decode_filter::<3>(inputs, old, older, out),
+    }
+}
+
+#[inline(always)]
+fn decode_filter<const FILTER: u8>(
+    inputs: [i32; 4],
+    mut old: i32,
+    mut older: i32,
+    out: &mut [i16; 4],
+) {
+    for (slot, input) in out.iter_mut().zip(inputs) {
         let sample = input
-            + match (header >> 2) & 3 {
+            + match FILTER {
                 0 => 0,
                 1 => old + (-old >> 4),
                 2 => 2 * old + ((-3 * old) >> 5) - older + (older >> 4),
@@ -30,7 +56,7 @@ pub(crate) fn decode(header: u8, bytes: [u8; 2], ring: &mut [i16; 12], at: usize
             };
         // Clamped to 16 bits, and then cut to 15, which can change the sign.
         let sample = ((crate::clamp16(sample) << 17) >> 17) as i16;
-        ring[at + n] = sample;
+        *slot = sample;
         older = old;
         old = i32::from(sample);
     }

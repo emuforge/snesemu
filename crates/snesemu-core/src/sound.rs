@@ -104,6 +104,10 @@ struct Rest {
     samples: Vec<i16>,
     /// How far the S-DSP is behind. It is not behind when a state is saved.
     late: Late,
+    /// Non-zero for pages where reads need the slow path (echo writes or active boot ROM).
+    read_flags: [u8; 256],
+    /// Non-zero for pages where writes need the slow path (S-DSP reads/writes or protected RAM).
+    write_flags: [u8; 256],
     /// Whether anything changed, or could, since a [`Wait`] last looked, and the timers that were
     /// read and had nothing (bits).
     changed: bool,
@@ -121,7 +125,7 @@ state_struct!(Rest {
     dsp_address,
     test,
     boot,
-} skip { samples, late, changed, timers_read, passed });
+} skip { samples, late, read_flags, write_flags, changed, timers_read, passed });
 
 impl Stateful for Sound {
     /// All of it but for the samples, and for which console it is, which has to be the same. It is
@@ -144,6 +148,9 @@ impl Stateful for Sound {
             if io.loading() {
                 rest.samples.clear();
                 rest.late = Late::at(rest.now);
+                rest.sync_flags();
+                rest.changed = true;
+                rest.timers_read = 0;
                 if !rest.timers.iter().all(|timer| timer.is_sane(rest.now)) {
                     io.fail("a timer of the sound side has values that it cannot have");
                 }
@@ -181,6 +188,8 @@ impl Sound {
             boot: true,
             samples: Vec::with_capacity(SAMPLES),
             late: Late::at(0),
+            read_flags: [1; 256],
+            write_flags: [1; 256],
             changed: false,
             timers_read: 0,
             passed: 0,
@@ -197,6 +206,9 @@ impl Sound {
         rest.late = Late::at(rest.now);
         (rest.to_sound, rest.to_main) = ([0; 4], [0; 4]);
         (rest.test, rest.boot) = (TEST, true);
+        rest.sync_flags();
+        rest.changed = true;
+        rest.timers_read = 0;
         for timer in &mut rest.timers {
             timer.set_on(false, rest.now);
             timer.set_running(true, rest.now);
@@ -233,18 +245,35 @@ impl Sound {
     /// Runs that many cycles. The main processor changes nothing while they run.
     fn run(&mut self, cycles: u64) {
         let Self { cpu, rest, .. } = self;
+        let mut wait = Wait::new();
         let end = rest.now + cycles;
         while rest.now < end && !cpu.at_instruction_start() {
             rest.look_ahead(1);
             cpu.cycle(rest);
         }
         let most = u64::from(Spc700::MOST_CYCLES);
-        let mut wait = Wait::new();
         while rest.now + most <= end && cpu.at_instruction_start() {
             rest.look_ahead(most);
             let pc = cpu.pc;
             cpu.instruction(rest);
             // Every loop goes back somewhere.
+            if cpu.pc <= pc {
+                wait.look(cpu, rest, end);
+            }
+        }
+        // Short tails can still run whole instructions when the next opcode fits.
+        while rest.now < end && cpu.at_instruction_start() {
+            rest.look_ahead(1);
+            let pc = cpu.pc;
+            if rest.read_flags[(pc >> 8) as usize] != 0 || (pc & 0xFFF0) == 0x00F0 {
+                break;
+            }
+            let bound = u64::from(Spc700::max_cycles(rest.ram[usize::from(pc)]));
+            if rest.now + bound > end {
+                break;
+            }
+            rest.look_ahead(bound);
+            cpu.instruction(rest);
             if cpu.pc <= pc {
                 wait.look(cpu, rest, end);
             }
@@ -288,6 +317,7 @@ impl Sound {
     pub(crate) fn start(&mut self, program: &[u8], at: u16) {
         self.rest.ram[usize::from(at)..][..program.len()].copy_from_slice(program);
         self.rest.boot = false;
+        self.rest.sync_flags();
         self.cpu.reset(at);
     }
 
@@ -349,7 +379,11 @@ impl Rest {
         };
         match address {
             0xF0 => {
+                let before = self.test & 0x02;
                 self.test = value;
+                if value & 0x02 != before {
+                    self.sync_write_flags();
+                }
                 let running = value & 0x09 == 0x08;
                 self.timers.iter_mut().for_each(|timer| timer.set_running(running, now));
             }
@@ -363,7 +397,11 @@ impl Rest {
                 if value & 0x20 != 0 {
                     self.to_sound[2..].fill(0);
                 }
-                self.boot = value & 0x80 != 0;
+                let boot = value & 0x80 != 0;
+                if self.boot != boot {
+                    self.boot = boot;
+                    self.sync_read_flags();
+                }
             }
             0xF2 => self.dsp_address = value,
             0xF3 if self.dsp.write_matters(self.dsp_address, value) => {
@@ -371,6 +409,7 @@ impl Rest {
                 self.dsp.write(self.dsp_address, value);
                 if Dsp::decides_access(self.dsp_address) {
                     self.late.forget();
+                    self.sync_flags();
                 }
             }
             0xF4..=0xF7 => self.to_main[usize::from(address - 0xF4)] = value,
@@ -378,12 +417,9 @@ impl Rest {
             _ => {}
         }
     }
-}
 
-/// Each call is one cycle.
-impl Bus for Rest {
-    #[inline(always)]
-    fn read(&mut self, address: u16) -> u8 {
+    #[inline(never)]
+    fn read_slow(&mut self, address: u16) -> u8 {
         if self.late.is_written(address) {
             self.before_read(address);
         }
@@ -396,8 +432,8 @@ impl Bus for Rest {
         value
     }
 
-    #[inline(always)]
-    fn write(&mut self, address: u16, value: u8) {
+    #[inline(never)]
+    fn write_slow(&mut self, address: u16, value: u8) {
         // Writes to the ports and behind the boot program go to the memory too.
         if self.test & 0x02 != 0 {
             if self.late.is_used(address) {
@@ -411,6 +447,31 @@ impl Bus for Rest {
             self.write_register(address, value);
         }
         self.now += 1;
+    }
+}
+
+/// Each call is one cycle.
+impl Bus for Rest {
+    #[inline(always)]
+    fn read(&mut self, address: u16) -> u8 {
+        if self.read_flags[(address >> 8) as usize] == 0 && (address & 0xFFF0) != 0x00F0 {
+            let value = self.ram[usize::from(address)];
+            self.now += 1;
+            return value;
+        }
+        self.read_slow(address)
+    }
+
+    #[inline(always)]
+    fn write(&mut self, address: u16, value: u8) {
+        if self.write_flags[(address >> 8) as usize] == 0 && (address & 0xFFF0) != 0x00F0 {
+            let byte = &mut self.ram[usize::from(address)];
+            self.changed |= *byte != value;
+            *byte = value;
+            self.now += 1;
+            return;
+        }
+        self.write_slow(address, value);
     }
 
     #[inline(always)]

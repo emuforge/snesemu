@@ -21,7 +21,7 @@ use crate::gauss;
 
 /// The most samples in a block. With more, the arrays cost more than they save when the
 /// chip often catches up by a few samples.
-pub(crate) const BLOCK: usize = 32;
+pub(crate) const BLOCK: usize = 64;
 
 /// The bytes that the echo writes in a block.
 #[derive(Clone, Copy)]
@@ -75,7 +75,8 @@ impl Block<'_> {
         let mut played = Played { stops: samples, ended: false, conflict: false };
         let idle = voice.is_idle();
         let mut new_block = true;
-        let mut window = voice.window();
+        let needs_window = first < samples;
+        let mut window = if needs_window { voice.window() } else { [0; 12] };
         let pitch = |sample: usize| match modulator {
             Some(modulator) => crate::modulated(base, modulator[sample]),
             None => base,
@@ -108,7 +109,9 @@ impl Block<'_> {
                 voice.header = self.ram[usize::from(voice.block)];
                 voice.first_byte = self.ram[usize::from(first_byte)];
                 voice.decode(self.ram);
-                window = voice.window();
+                if needs_window {
+                    window = voice.window();
+                }
                 new_block = voice.offset == 1;
                 voice.position = (voice.position - 0x4000 + pitch(sample)).min(0x7FFF);
                 sample += 1;
@@ -265,28 +268,36 @@ impl Dsp {
         let mut noise = self.noise;
         let mut noises = [0i16; BLOCK];
         let rate = self.flags & 31;
-        let mut sample = 0;
-        while sample < samples {
-            let counter = envelope::counter_after(self.counter, sample + 1);
-            let same = envelope::samples_until(counter, rate).saturating_add(1);
-            let same = same.min(samples - sample);
-            noises[sample..sample + same].fill((noise << 1) as i16 >> 1);
-            sample += same;
-            let counter = envelope::counter_after(self.counter, sample);
-            if envelope::fires(counter, rate) {
-                noise = noise >> 1 | ((noise ^ noise >> 1) & 1) << 14;
+        if rate != 0 || self.noise_enabled != 0 {
+            let need_array = self.noise_enabled != 0;
+            let mut sample = 0;
+            while sample < samples {
+                let counter = envelope::counter_after(self.counter, sample + 1);
+                let same = envelope::samples_until(counter, rate).saturating_add(1);
+                let same = same.min(samples - sample);
+                if need_array {
+                    noises[sample..sample + same].fill((noise << 1) as i16 >> 1);
+                }
+                sample += same;
+                let counter = envelope::counter_after(self.counter, sample);
+                if envelope::fires(counter, rate) {
+                    noise = noise >> 1 | ((noise ^ noise >> 1) & 1) << 14;
+                }
             }
         }
 
-        let mut voices = self.voices.clone();
-        let mut registers = self.registers;
+        let saved_voices = if bytes != 0 { Some(self.voices.clone()) } else { None };
+        let mut endx = self.registers[ENDX];
+        let mut outx = [0u8; 8];
+        let mut envx = [0u8; 8];
         let mut mix = [[0i16; BLOCK]; 2];
         let mut echo_mix = [[0i16; BLOCK]; 2];
         let mut output = [0i16; BLOCK];
         let mut pending = (0, 0);
         let written = Written { start: echo_start, bytes };
         let mut block = Block { ram, directory: self.directory, written, samples };
-        for (index, voice) in voices.iter_mut().enumerate() {
+        for index in 0..8 {
+            let voice = &mut self.voices[index];
             let bit = 1 << index;
             let own = &self.registers[index << 4..][..16];
             let (volume_left, volume_right) = (own[VOLL], own[VOLR]);
@@ -313,6 +324,9 @@ impl Dsp {
             let plays_from = if idle || is_noise { samples } else { first };
             let played = block.play(voice, base, modulator.as_ref(), plays_from, &mut raw);
             if played.conflict {
+                if let Some(saved) = saved_voices {
+                    self.voices = saved;
+                }
                 return Err(samples);
             }
 
@@ -325,11 +339,13 @@ impl Dsp {
                     *level = voice.envelope.level;
                     voice.envelope.stop();
                 }
-                for ((raw, level), output) in raw.iter().zip(&levels).zip(&mut output) {
+                for ((raw, level), output) in
+                    raw[..samples].iter().zip(&levels[..samples]).zip(&mut output[..samples])
+                {
                     *output = ((i32::from(*raw) * i32::from(*level)) >> 11) as i16;
                 }
             } else {
-                output = [0; BLOCK];
+                output[..samples].fill(0);
             }
             let last = output[samples - 1];
             voice.output = last;
@@ -347,12 +363,12 @@ impl Dsp {
             };
             let ended = played.ended || if index == 0 { before_ended } else { voice.ended };
             if ended {
-                registers[ENDX] |= bit;
+                endx |= bit;
             }
             voice.next_outx = (output[samples - 1] >> 7) as u8;
             voice.next_envx = (level >> 4) as u8;
-            registers[index << 4 | OUTX] = voice.next_outx;
-            registers[index << 4 | ENVX] = voice.next_envx;
+            outx[index] = voice.next_outx;
+            envx[index] = voice.next_envx;
 
             // Voice 0's left side of the first sample is in the mix already.
             let skip = usize::from(index == 0);
@@ -370,9 +386,12 @@ impl Dsp {
         }
 
         // From here on, nothing can stop the block.
-        self.voices = voices;
-        self.registers = registers;
-        self.next_endx = registers[ENDX];
+        self.registers[ENDX] = endx;
+        for index in 0..8 {
+            self.registers[index << 4 | OUTX] = outx[index];
+            self.registers[index << 4 | ENVX] = envx[index];
+        }
+        self.next_endx = endx;
         self.noise = noise;
         self.counter = envelope::counter_after(self.counter, samples);
         self.key_pass ^= samples % 2 != 0;
@@ -476,17 +495,23 @@ impl Dsp {
             }
             if filters {
                 let filtered = &mut filtered[side][..samples];
-                for tap in 0..8 {
+                for tap in 0..7 {
                     let by = i32::from(self.registers[tap << 4 | FIR] as i8);
-                    let products = inputs[tap..].iter().map(|&x| ((i32::from(x) * by) >> 6) as i16);
-                    if tap < 7 {
-                        for (sum, product) in filtered.iter_mut().zip(products) {
-                            *sum = sum.wrapping_add(product);
-                        }
-                    } else {
-                        for (sum, product) in filtered.iter_mut().zip(products) {
-                            *sum = sum.saturating_add(product) & !1;
-                        }
+                    if by == 0 {
+                        continue;
+                    }
+                    for (sum, &x) in filtered.iter_mut().zip(&inputs[tap..]) {
+                        *sum = sum.wrapping_add(((i32::from(x) * by) >> 6) as i16);
+                    }
+                }
+                let by = i32::from(self.registers[7 << 4 | FIR] as i8);
+                if by == 0 {
+                    for sum in filtered.iter_mut() {
+                        *sum &= !1;
+                    }
+                } else {
+                    for (sum, &x) in filtered.iter_mut().zip(&inputs[7..]) {
+                        *sum = sum.saturating_add(((i32::from(x) * by) >> 6) as i16) & !1;
                     }
                 }
             }
