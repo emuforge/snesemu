@@ -120,14 +120,21 @@ impl Gsu {
         let [y, x] = self.pixels_at.to_be_bytes();
         let row = self.row(x, y);
         let planes = self.planes();
+        let pixels = self.pixels;
         let all = self.drawn == 0xff;
-        for plane in 0..planes {
-            let offset = row + plane_offset(plane);
-            let mut byte = gather(self.pixels >> plane);
-            if !all {
-                byte = byte & self.drawn | memory.read_ram(offset) & !self.drawn;
+        if all {
+            for plane in 0..planes {
+                let offset = row + plane_offset(plane);
+                let byte = gather(pixels >> plane);
+                memory.write_ram(offset, byte);
             }
-            memory.write_ram(offset, byte);
+        } else {
+            let drawn = self.drawn;
+            for plane in 0..planes {
+                let offset = row + plane_offset(plane);
+                let byte = gather(pixels >> plane) & drawn | memory.read_ram(offset) & !drawn;
+                memory.write_ram(offset, byte);
+            }
         }
         self.drawn = 0;
         self.pixels = 0;

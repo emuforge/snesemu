@@ -119,19 +119,41 @@ const KINDS: [Kind; 256] = {
     kinds
 };
 
+const STEP_PLAIN: u8 = 0;
+const STEP_STATUS: u8 = 1;
+const STEP_STOP: u8 = 2;
+
 impl Gsu {
     /// Runs instructions that start before `end`, until one is STOP or the log has no room.
     /// If the GSU waits for a bus, time passes until `end`.
     pub(crate) fn run<L: Log>(&mut self, end: u64, memory: &mut Memory<'_, L>) {
-        let buses = self.ron() && self.ran();
-        while self.clock < end && !self.stopping && memory.log.has_room() {
-            if !buses && self.blocked() {
+        if self.stopping {
+            return;
+        }
+        if self.filled == 0 && self.is_cached(self.r[15]) {
+            self.update_fast_cache(self.r[15], memory);
+        }
+        if self.ron() && self.ran() {
+            self.run_inner::<L, true>(end, memory);
+        } else {
+            self.run_inner::<L, false>(end, memory);
+        }
+    }
+
+    fn run_inner<L: Log, const BUSES: bool>(&mut self, end: u64, memory: &mut Memory<'_, L>) {
+        while self.clock < end && memory.log.has_room() {
+            if !BUSES && self.blocked() {
                 self.clock = end;
                 return;
             }
             let began = self.clock;
-            self.step(memory);
-            memory.log.did(began, self);
+            let outcome = self.step(memory);
+            if outcome != STEP_PLAIN {
+                memory.log.did(began, self);
+                if outcome == STEP_STOP {
+                    break;
+                }
+            }
         }
     }
 
@@ -157,9 +179,11 @@ impl Gsu {
         self.filled = 0;
     }
 
-    /// Runs one instruction. Each prefix is one.
-    #[inline]
-    fn step<L: Log>(&mut self, memory: &mut Memory<'_, L>) {
+    /// Runs one instruction. Each prefix is one. Returns `STEP_PLAIN` if neither SFR's low-byte
+    /// flags nor the ROM buffer state changed, `STEP_STATUS` if either may have changed, or
+    /// `STEP_STOP` for STOP.
+    #[inline(always)]
+    fn step<L: Log>(&mut self, memory: &mut Memory<'_, L>) -> u8 {
         let opcode = self.pipe;
         self.pipe = self.fetch(memory);
 
@@ -169,23 +193,30 @@ impl Gsu {
         let Prefix { source: from, target, alt, with } = prefix;
         let source = self.register(from);
         let n = opcode & 0xf;
+        let mut outcome = STEP_PLAIN;
 
         // No arm has a condition, so this is one jump. The same with opcodes was a few comparisons and
         // then a jump, and took 9% more time in all of a game.
         match KINDS[opcode as usize] {
-            Kind::Stop => self.stopping = true,
+            Kind::Stop => {
+                self.stopping = true;
+                self.r[15] = self.r[15].wrapping_add(1);
+                return STEP_STOP;
+            }
             Kind::Nop => {}
             Kind::Cache => self.move_cache(memory),
             // LSR
             Kind::Lsr => {
                 self.carry = source & 1 != 0;
                 self.result(target, source >> 1, memory);
+                outcome = STEP_STATUS;
             }
             // ROL
             Kind::Rol => {
                 let value = source << 1 | u16::from(self.carry);
                 self.carry = source & 0x8000 != 0;
                 self.result(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // BRA, BGE, BLT, BNE, BEQ, BPL, BMI, BCC, BCS, BVC, BVS
             Kind::Branch => {
@@ -212,6 +243,9 @@ impl Gsu {
             Kind::To => {
                 if with {
                     self.set(n, source, memory);
+                    if n == 14 {
+                        outcome = STEP_STATUS;
+                    }
                 } else {
                     self.prefix = Prefix { target: n, ..prefix };
                 }
@@ -236,6 +270,7 @@ impl Gsu {
                 if count != 0 {
                     self.jump(self.register(13));
                 }
+                outcome = STEP_STATUS;
             }
             // ALT1, ALT2, ALT3. They are added to what is there.
             Kind::Alt => self.prefix = Prefix { alt: alt | (n - 0xc), ..prefix },
@@ -251,6 +286,9 @@ impl Gsu {
                     memory.read_ram(self.ram_offset(address)).into()
                 };
                 self.set(target, value, memory);
+                if target == 14 {
+                    outcome = STEP_STATUS;
+                }
             }
             // PLOT, RPIX. fullsnes does not know if RPIX ever sets the sign. The whole result is
             // below $100, so it does not here. (A guess.)
@@ -260,10 +298,14 @@ impl Gsu {
                 } else {
                     let value = self.read_pixel(memory).into();
                     self.result(target, value, memory);
+                    outcome = STEP_STATUS;
                 }
             }
             // SWAP
-            Kind::Swap => self.result(target, source.swap_bytes(), memory),
+            Kind::Swap => {
+                self.result(target, source.swap_bytes(), memory);
+                outcome = STEP_STATUS;
+            }
             // COLOR, CMODE
             Kind::Colour => {
                 if alt & ALT1 == 0 {
@@ -273,12 +315,16 @@ impl Gsu {
                 }
             }
             // NOT
-            Kind::Not => self.result(target, !source, memory),
+            Kind::Not => {
+                self.result(target, !source, memory);
+                outcome = STEP_STATUS;
+            }
             // ADD, ADC
             Kind::Add => {
                 let carry = alt & ALT1 != 0 && self.carry;
                 let value = self.add(source, self.number(n, alt), carry);
                 self.set(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // SUB, SBC, SUB #n and CMP, which is SUB without its result. Only SUB has a #n.
             Kind::Subtract => {
@@ -288,6 +334,7 @@ impl Gsu {
                 if alt != ALT3 {
                     self.set(target, value, memory);
                 }
+                outcome = STEP_STATUS;
             }
             // MERGE. Zero means that some of the bits are set.
             Kind::Merge => {
@@ -297,12 +344,14 @@ impl Gsu {
                 self.carry = value & 0xe0e0 != 0;
                 self.zero = value & 0xf0f0 != 0;
                 self.set(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // AND, BIC
             Kind::And => {
                 let right = self.number(n, alt);
                 let right = if alt & ALT1 == 0 { right } else { !right };
                 self.result(target, source & right, memory);
+                outcome = STEP_STATUS;
             }
             // MULT, UMULT
             Kind::Multiply => {
@@ -315,6 +364,7 @@ impl Gsu {
                 };
                 self.clock += if self.multiplies_fast() { 0 } else { cycle };
                 self.result(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // SBK. **Guesses:** all loads and stores remember their address, and RAMBR is
             // as it is now. fullsnes says "probably" for the first, and that the second is unknown.
@@ -322,19 +372,24 @@ impl Gsu {
             // LINK
             Kind::Link => self.set(11, self.r[15].wrapping_add(n.into()), memory),
             // SEX
-            Kind::Sex => self.result(target, source as i8 as u16, memory),
+            Kind::Sex => {
+                self.result(target, source as i8 as u16, memory);
+                outcome = STEP_STATUS;
+            }
             // ASR, DIV2
             Kind::Asr => {
                 self.carry = source & 1 != 0;
                 let half = (source as i16 >> 1) as u16;
                 let value = if alt & ALT1 != 0 && source == 0xffff { 0 } else { half };
                 self.result(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // ROR
             Kind::Ror => {
                 let value = source >> 1 | u16::from(self.carry) << 15;
                 self.carry = source & 1 != 0;
                 self.result(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // JMP, LJMP
             Kind::Jump => {
@@ -342,6 +397,7 @@ impl Gsu {
                     self.jump(self.register(n));
                 } else {
                     self.pbr = self.register(n) as u8;
+                    memory.fast_len = 0;
                     self.empty_cache(source);
                     self.jump(source);
                 }
@@ -352,6 +408,7 @@ impl Gsu {
                 self.set(target, value, memory);
                 self.sign = value & 0x80 != 0;
                 self.zero = value == 0;
+                outcome = STEP_STATUS;
             }
             // FMULT, LMULT
             Kind::LongMultiply => {
@@ -371,11 +428,15 @@ impl Gsu {
                     // FMULT "reportedly" leaves R4 as it is.
                     self.set(target, high, memory);
                 }
+                outcome = STEP_STATUS;
             }
             // IBT, LMS, SMS
             Kind::ByteOperand => {
                 let operand = self.operand(memory);
                 self.move_memory(n, alt, u16::from(operand) * 2, operand as i8 as u16, memory);
+                if n == 14 {
+                    outcome = STEP_STATUS;
+                }
             }
             // MOVES, after WITH, and FROM
             Kind::From => {
@@ -383,6 +444,7 @@ impl Gsu {
                     let value = self.register(n);
                     self.overflow = value & 0x80 != 0;
                     self.result(target, value, memory);
+                    outcome = STEP_STATUS;
                 } else {
                     self.prefix = Prefix { source: n, ..prefix };
                 }
@@ -393,15 +455,20 @@ impl Gsu {
                 self.set(target, value, memory);
                 self.sign = value & 0x80 != 0;
                 self.zero = value == 0;
+                outcome = STEP_STATUS;
             }
             // OR, XOR
             Kind::Or => {
                 let right = self.number(n, alt);
                 let value = if alt & ALT1 == 0 { source | right } else { source ^ right };
                 self.result(target, value, memory);
+                outcome = STEP_STATUS;
             }
             // INC
-            Kind::Inc => self.result(n, self.register(n).wrapping_add(1), memory),
+            Kind::Inc => {
+                self.result(n, self.register(n).wrapping_add(1), memory);
+                outcome = STEP_STATUS;
+            }
             // GETC, RAMB, ROMB
             Kind::Getc => match alt {
                 // It waits for the RAM buffer, so that this still goes to the old bank.
@@ -420,7 +487,10 @@ impl Gsu {
                 }
             },
             // DEC
-            Kind::Dec => self.result(n, self.register(n).wrapping_sub(1), memory),
+            Kind::Dec => {
+                self.result(n, self.register(n).wrapping_sub(1), memory);
+                outcome = STEP_STATUS;
+            }
             // GETB, GETBH, GETBL, GETBS. **The other byte is Sreg's.** fullsnes says that it is
             // Dreg's, but games show that it is not. With Dreg's, Dirt Racer, Dirt Trax FX, Doom
             // and Yoshi's Island stop early or show a blank screen. With Sreg's, all four go on, and
@@ -435,16 +505,23 @@ impl Gsu {
                     _ => value.into(),
                 };
                 self.set(target, value, memory);
+                if target == 14 {
+                    outcome = STEP_STATUS;
+                }
             }
             // IWT, LM, SM
             Kind::WordOperand => {
                 let low = self.operand(memory);
                 let value = u16::from_le_bytes([low, self.operand(memory)]);
                 self.move_memory(n, alt, value, value, memory);
+                if n == 14 {
+                    outcome = STEP_STATUS;
+                }
             }
         }
 
         self.r[15] = self.r[15].wrapping_add(1);
+        outcome
     }
 
     /// The next byte of an instruction. The one after it is fetched.
@@ -477,10 +554,12 @@ impl Gsu {
     #[inline]
     fn set<L: Log>(&mut self, n: u8, value: u16, memory: &Memory<'_, L>) {
         self.r[n as usize & 0xf] = value;
-        if n == 15 {
-            self.jump(value);
-        } else if n == 14 {
-            self.read_rom_buffer(memory.pace.rom_buffer());
+        if n >= 14 {
+            if n == 15 {
+                self.jump(value);
+            } else if n == 14 {
+                self.read_rom_buffer(memory.pace.rom_buffer());
+            }
         }
     }
 

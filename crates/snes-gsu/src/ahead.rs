@@ -82,8 +82,6 @@ struct Undo {
 
 /// What [`Ahead::status`] needs to know after an instruction.
 struct Step {
-    /// When it began.
-    began: u64,
     /// Until when the ROM buffer reads, or that it waits for the ROM.
     ready: u64,
     waits: bool,
@@ -102,7 +100,7 @@ impl Undo {
     fn add(&mut self, began: u64, gsu: &Gsu) {
         let ready = gsu.rom_ready.saturating_sub(began);
         debug_assert!(ready <= Self::LATEST);
-        self.steps[self.done % STEPS] = (began - self.start) << Self::BEGAN
+        self.steps[self.done & (STEPS - 1)] = (began - self.start) << Self::BEGAN
             | ready << Self::READY
             | u64::from(gsu.flags())
             | u64::from(gsu.rom_waiting);
@@ -113,7 +111,6 @@ impl Undo {
         let step = self.steps[index];
         let began = self.start + (step >> Self::BEGAN);
         Step {
-            began,
             ready: began + (step >> Self::READY & Self::LATEST),
             waits: step & Self::WAITS != 0,
             flags: step as u8 & !(Self::WAITS as u8),
@@ -193,13 +190,13 @@ impl Ahead {
         // STOP is not ended here. So nothing that the main processor can see without
         // `settle` changes.
         if self.watched == 0 {
-            gsu.run(end, &mut Memory { rom, ram, pace, log: Keeps::<false>(&mut self.undo) });
+            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<false>(&mut self.undo)));
         } else {
             self.watched -= 1;
             // What SFR has before the first instruction. It counts as one that is over.
             self.undo.start = clock.min(gsu.clock);
             self.undo.add(self.undo.start, gsu);
-            gsu.run(end, &mut Memory { rom, ram, pace, log: Keeps::<true>(&mut self.undo) });
+            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<true>(&mut self.undo)));
         }
         // This is where `run` ended. It ends early for STOP and when the log is full.
         // Until STOP ends, or the next instruction starts, nothing is done.
@@ -242,10 +239,17 @@ impl Ahead {
             return None;
         }
         // An instruction is done when it starts, if that is before this time.
-        while self.over + 1 < self.undo.done && self.undo.step(self.over + 1).began < clock {
-            self.over += 1;
+        if self.over + 1 < self.undo.done && clock > self.undo.start {
+            let delta = clock - self.undo.start;
+            if delta >= (1 << (64 - Undo::BEGAN)) {
+                self.over = self.undo.done - 1;
+            } else {
+                let limit = delta << Undo::BEGAN;
+                let rest = &self.undo.steps[self.over + 1..self.undo.done];
+                self.over += rest.partition_point(|&step| step < limit);
+            }
         }
-        let Step { ready, waits, flags, .. } = self.undo.step(self.over);
+        let Step { ready, waits, flags } = self.undo.step(self.over);
         // It runs, as it cannot stop before `until`.
         Some(flags | 0x20 | u8::from(waits || ready > clock) << 6)
     }

@@ -19,10 +19,10 @@ use crate::memory::{Log, Memory};
 
 impl Gsu {
     /// Fetches the byte at R15, and lets its time pass.
-    #[inline]
-    pub(crate) fn fetch<L: Log>(&mut self, memory: &Memory<'_, L>) -> u8 {
+    #[inline(always)]
+    pub(crate) fn fetch<L: Log>(&mut self, memory: &mut Memory<'_, L>) -> u8 {
         let address = self.r[15];
-        if self.filled == 0 && self.is_cached(address) {
+        if address.wrapping_sub(memory.fast_base) < memory.fast_len {
             self.clock += memory.pace.cycle;
             self.cache[address as usize & 0x1ff]
         } else {
@@ -32,12 +32,32 @@ impl Gsu {
 
     /// Whether an address is in a line that is loaded.
     #[inline]
-    fn is_cached(&self, address: u16) -> bool {
+    pub(crate) fn is_cached(&self, address: u16) -> bool {
         address.wrapping_sub(self.cbr) < 0x200 && self.lines & line(address) != 0
     }
 
+    /// Sets `memory.fast_base` and `memory.fast_len` to the contiguous run of loaded cache lines
+    /// containing `address`. Caller must ensure `self.filled == 0 && self.is_cached(address)`.
+    #[inline]
+    pub(crate) fn update_fast_cache<L: Log>(&self, address: u16, memory: &mut Memory<'_, L>) {
+        // Damaged loaded states can have unaligned `cbr`/`filling`; fall back to `fetch_slowly`.
+        if self.cbr & 0xf != 0 || self.filled != 0 || !self.is_cached(address) {
+            return;
+        }
+        let k = (address.wrapping_sub(self.cbr) >> 4) as u32;
+        let rot = self.lines.rotate_right((self.cbr >> 4) as u32 & 0x1f);
+        debug_assert!(k < 32 && rot & (1 << k) != 0);
+        let up = (rot >> k).trailing_ones();
+        let down = (rot << (31 - k)).leading_ones();
+        let start = k + 1 - down;
+        let count = down - 1 + up;
+        memory.fast_base = self.cbr.wrapping_add((start as u16) << 4);
+        memory.fast_len = (count as u16) << 4;
+    }
+
     #[inline(never)]
-    fn fetch_slowly<L: Log>(&mut self, address: u16, memory: &Memory<'_, L>) -> u8 {
+    fn fetch_slowly<L: Log>(&mut self, address: u16, memory: &mut Memory<'_, L>) -> u8 {
+        memory.fast_len = 0;
         if self.filled != 0 && address != self.filling.wrapping_add(self.filled.into()) {
             while self.filled != 0 {
                 let next = self.filling.wrapping_add(self.filled.into());
@@ -50,6 +70,7 @@ impl Gsu {
         }
         if self.lines & line(address) != 0 {
             self.clock += memory.pace.cycle;
+            self.update_fast_cache(address, memory);
             return self.cache[address as usize & 0x1ff];
         }
         if self.filled == 0 {
@@ -57,6 +78,9 @@ impl Gsu {
         }
         let value = self.read_code(address, memory);
         self.fill(value);
+        if self.filled == 0 {
+            self.update_fast_cache(address, memory);
+        }
         value
     }
 
@@ -94,9 +118,10 @@ impl Gsu {
     /// CACHE: the cached area starts at the line that R15 is in. If it did already,
     /// nothing changes. The byte at R15 was fetched before, so it is put into the line
     /// without any time.
-    pub(crate) fn move_cache<L: Log>(&mut self, memory: &Memory<'_, L>) {
+    pub(crate) fn move_cache<L: Log>(&mut self, memory: &mut Memory<'_, L>) {
         let address = self.r[15];
         if self.cbr != address & 0xfff0 {
+            memory.fast_len = 0;
             self.empty_cache(address);
             self.begin_line(address, memory);
             self.fill(self.pipe);

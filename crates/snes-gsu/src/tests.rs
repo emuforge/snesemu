@@ -46,7 +46,7 @@ fn no_instruction_takes_longer_than_it_says() {
         gsu.rom_ready = gsu.clock + pace.rom_buffer();
 
         let before = gsu.clock;
-        let mut memory = Memory { rom: &rom, ram: &mut ram, pace, log: () };
+        let mut memory = Memory::new(&rom, &mut ram, pace, ());
         gsu.run(before + 1, &mut memory);
         assert!(gsu.clock >= before + pace.cycle);
         longest = longest.max(gsu.clock - before);

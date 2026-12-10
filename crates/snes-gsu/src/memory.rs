@@ -35,9 +35,18 @@ pub(crate) struct Memory<'a, L> {
     pub ram: &'a mut [u8],
     pub pace: Pace,
     pub log: L,
+    /// Start and length (in bytes, up to `0x200`) of a contiguous range of loaded cache lines,
+    /// valid only while `Gsu::filled == 0`. `fast_len == 0` disables the fast fetch check.
+    pub fast_base: u16,
+    pub fast_len: u16,
 }
 
-impl<L: Log> Memory<'_, L> {
+impl<'a, L: Log> Memory<'a, L> {
+    #[inline]
+    pub fn new(rom: &'a [u8], ram: &'a mut [u8], pace: Pace, log: L) -> Self {
+        Self { rom, ram, pace, log, fast_base: 0, fast_len: 0 }
+    }
+
     /// A byte from the GSU's address space.
     #[inline]
     pub fn read(&self, address: u32) -> u8 {
@@ -60,7 +69,7 @@ impl<L: Log> Memory<'_, L> {
         let index = if offset < self.ram.len() {
             offset
         } else {
-            match mirror(offset, self.ram.len()) {
+            match mirror_cold(offset, self.ram.len()) {
                 Some(index) => index,
                 None => return,
             }
@@ -75,6 +84,12 @@ impl<L: Log> Memory<'_, L> {
 fn get(memory: &[u8], offset: usize) -> u8 {
     match memory.get(offset) {
         Some(&value) => value,
-        None => mirror(offset, memory.len()).map_or(0, |index| memory[index]),
+        None => mirror_cold(offset, memory.len()).map_or(0, |index| memory[index]),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn mirror_cold(offset: usize, size: usize) -> Option<usize> {
+    mirror(offset, size)
 }

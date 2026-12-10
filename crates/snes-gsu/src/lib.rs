@@ -242,7 +242,7 @@ impl Gsu {
     #[inline]
     pub fn run_to(&mut self, clock: u64, rom: &[u8], ram: &mut [u8]) {
         if self.running && self.clock <= clock {
-            self.run(clock, &mut Memory { rom, ram, pace: self.pace(), log: () });
+            self.run(clock, &mut Memory::new(rom, ram, self.pace(), ()));
             self.end_stop(clock);
         }
     }
