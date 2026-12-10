@@ -35,6 +35,28 @@ pub fn row<const WORDS: usize>(vram: &VramWords, address: usize, flip: bool) -> 
     if flip { pixels.swap_bytes() } else { pixels }
 }
 
+/// Same as [`row`], for tile-aligned addresses known not to wrap past [`VRAM_WORDS`].
+#[inline(always)]
+pub fn row_aligned<const WORDS: usize>(vram: &VramWords, address: usize, flip: bool) -> u64 {
+    let mut any = 0u16;
+    let mut words = [0u16; WORDS];
+    for (pair, slot) in words.iter_mut().enumerate() {
+        let word = vram[address + pair * 8];
+        *slot = word;
+        any |= word;
+    }
+    if any == 0 {
+        return 0;
+    }
+    let mut pixels = 0;
+    for (pair, &word) in words.iter().enumerate() {
+        let [low, high] = word.to_le_bytes();
+        let two = SPREAD[usize::from(low)] | (SPREAD[usize::from(high)] << 1);
+        pixels |= two << (pair * 2);
+    }
+    if flip { pixels.swap_bytes() } else { pixels }
+}
+
 /// Puts the eight pixels of a row into eight places, where the larger value is kept. Pixels
 /// that are not 0 have the bits of `shared`.
 ///

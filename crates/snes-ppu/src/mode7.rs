@@ -43,11 +43,15 @@ pub fn draw(
 ) {
     let regs = scene.regs;
     let sizes = [0, 1].map(|layer| regs.mosaic_size(layer).unwrap_or(1));
+    let base = shared.backgrounds[0][0];
+    if sizes[0] == 1 && bg2.is_none() {
+        draw_bg1_direct(scene, from, base, &mut bg1[MARGIN + from..MARGIN + to]);
+        return;
+    }
     let start = (from - from % sizes[0]).min(from - from % sizes[1]);
     let mut texels = [0; WIDTH];
     read_line(scene, start, &mut texels[start..to]);
 
-    let base = shared.backgrounds[0][0];
     let colour_of = |texel: u8| if texel == 0 { 0 } else { base | u16::from(texel) };
     let target = &mut bg1[MARGIN + from..MARGIN + to];
     if sizes[0] == 1 {
@@ -77,8 +81,8 @@ const TRANSPARENT: u8 = 2;
 /// What is shown outside of the map: the first tile.
 const FIRST_TILE: u8 = 3;
 
-/// Reads the texels of a line from `start` on.
-fn read_line(scene: &Scene<'_>, start: usize, texels: &mut [u8]) {
+/// Computes starting coordinates and per-pixel step for `start`.
+fn line_setup(scene: &Scene<'_>, start: usize) -> ([i32; 2], [i32; 2]) {
     let regs = scene.regs;
     let [a, b, c, d] = regs.matrix.map(i32::from);
     let [origin_x, origin_y] = origin(regs);
@@ -97,11 +101,52 @@ fn read_line(scene: &Scene<'_>, start: usize, texels: &mut [u8]) {
     let x = row(a, b, regs.m7_centre[0]) + a * column;
     let y = row(c, d, regs.m7_centre[1]) + c * column;
     let step = if flip { [-a, -c] } else { [a, c] };
+    ([x, y], step)
+}
 
-    match regs.m7sel >> 6 {
-        TRANSPARENT => walk::<TRANSPARENT>(scene.vram, [x, y], step, texels),
-        FIRST_TILE => walk::<FIRST_TILE>(scene.vram, [x, y], step, texels),
-        _ => walk::<REPEAT>(scene.vram, [x, y], step, texels),
+/// Writes BG1 pixels directly when there is no horizontal mosaic or EXTBG.
+fn draw_bg1_direct(scene: &Scene<'_>, start: usize, base: u16, target: &mut [u16]) {
+    let (pos, step) = line_setup(scene, start);
+    match scene.regs.m7sel >> 6 {
+        TRANSPARENT => walk_bg1::<TRANSPARENT>(scene.vram, pos, step, base, target),
+        FIRST_TILE => walk_bg1::<FIRST_TILE>(scene.vram, pos, step, base, target),
+        _ => walk_bg1::<REPEAT>(scene.vram, pos, step, base, target),
+    }
+}
+
+fn walk_bg1<const OUTSIDE: u8>(
+    vram: &VramWords,
+    [mut x, mut y]: [i32; 2],
+    step: [i32; 2],
+    base: u16,
+    target: &mut [u16],
+) {
+    let texel_of = |tile: usize, pixel: usize| (vram[tile * 64 + pixel] >> 8) as u8;
+    for out in target {
+        let (column, row) = ((x >> 8).cast_unsigned(), (y >> 8).cast_unsigned());
+        let pixel = (((row & 7) << 3) | (column & 7)) as usize;
+        let inside = (column | row) < 1024;
+        let texel = if inside || OUTSIDE == REPEAT {
+            let place = ((((row >> 3) & 127) << 7) | ((column >> 3) & 127)) as usize;
+            texel_of(usize::from(vram[place] & 0xFF), pixel)
+        } else if OUTSIDE == FIRST_TILE {
+            texel_of(0, pixel)
+        } else {
+            0
+        };
+        *out = if texel == 0 { 0 } else { base | u16::from(texel) };
+        x += step[0];
+        y += step[1];
+    }
+}
+
+/// Reads the texels of a line from `start` on.
+fn read_line(scene: &Scene<'_>, start: usize, texels: &mut [u8]) {
+    let (pos, step) = line_setup(scene, start);
+    match scene.regs.m7sel >> 6 {
+        TRANSPARENT => walk::<TRANSPARENT>(scene.vram, pos, step, texels),
+        FIRST_TILE => walk::<FIRST_TILE>(scene.vram, pos, step, texels),
+        _ => walk::<REPEAT>(scene.vram, pos, step, texels),
     }
 }
 

@@ -50,6 +50,8 @@ pub struct Unchanged {
     now: u64,
     /// When each page of VRAM last changed.
     vram: [u64; Pages::BITS as usize],
+    /// When any page of VRAM last changed.
+    vram_any: u64,
     /// When CGRAM last changed.
     colours: u64,
     lines: [Line; MOST_LINES],
@@ -70,6 +72,7 @@ impl Unchanged {
         Unchanged {
             now: NEVER,
             vram: [NEVER; _],
+            vram_any: NEVER,
             colours: NEVER,
             lines: [line; MOST_LINES],
             objects: vec![EMPTY; MOST_LINES].into_boxed_slice(),
@@ -83,8 +86,11 @@ impl Unchanged {
     }
 
     /// Has to be called when a word of VRAM changes.
+    #[inline]
     pub fn vram_changed(&mut self, address: usize) {
-        self.vram[address / PAGE_WORDS] = self.now + 1;
+        let next = self.now + 1;
+        self.vram[address / PAGE_WORDS] = next;
+        self.vram_any = next;
     }
 
     /// Has to be called when CGRAM changes.
@@ -127,14 +133,24 @@ impl Unchanged {
     pub fn is_same(&self, scene: &Scene<'_>) -> bool {
         let number = usize::from(scene.line) - 1;
         let line = &self.lines[number];
-        line.drawn != NEVER
-            && line.regs == *scene.regs
-            && line.mosaic_row == scene.mosaic_row
-            && self.colours <= line.drawn
-            && self.vram.iter().enumerate().fold(true, |same, (page, &changed)| {
-                same & ((line.pages >> page) & 1 == 0 || changed <= line.drawn)
-            })
-            && line.any_objects == scene.objects.any
-            && (!line.any_objects || self.objects[number] == scene.objects.pixels)
+        if line.drawn == NEVER
+            || self.colours > line.drawn
+            || line.mosaic_row != scene.mosaic_row
+            || line.any_objects != scene.objects.any
+            || line.regs != *scene.regs
+        {
+            return false;
+        }
+        if self.vram_any > line.drawn {
+            let mut pages = line.pages;
+            while pages != 0 {
+                let page = pages.trailing_zeros() as usize;
+                if self.vram[page] > line.drawn {
+                    return false;
+                }
+                pages &= pages - 1;
+            }
+        }
+        !line.any_objects || self.objects[number] == scene.objects.pixels
     }
 }

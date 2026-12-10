@@ -384,6 +384,8 @@ impl Ppu {
     /// Forgets what was found ahead and does not remember all that it was made from.
     fn forget(&mut self) {
         self.kept.vram_changed();
+        self.kept.colours_changed();
+        self.lines.oam_changed();
         self.unchanged.forget_from(1);
     }
 
@@ -612,10 +614,23 @@ impl Ppu {
             || !buffer.is_as_drawn(row, draw::is_hires(regs))
             || !self.unchanged.is_same(&scene)
         {
-            let colours = draw::draw(&scene, *drawn..end, previous, &mut self.kept);
-            buffer.put(row, *field, *drawn..end, &colours.pixels, colours.hires);
+            let hires = draw::is_hires(regs);
+            let pages = if let Some(target) = buffer.target_mut(row, *field, *drawn..end, hires) {
+                draw::draw_into(&scene, *drawn..end, previous, &mut self.kept, target)
+            } else {
+                let mut scratch = [0u16; WIDTH];
+                let pages = draw::draw_into(
+                    &scene,
+                    *drawn..end,
+                    previous,
+                    &mut self.kept,
+                    &mut scratch[..end - *drawn],
+                );
+                buffer.put(row, *field, *drawn..end, &scratch, hires);
+                pages
+            };
             if whole && !buffer.interlaced() {
-                self.unchanged.drawn(&scene, colours.pages);
+                self.unchanged.drawn(&scene, pages);
             } else {
                 self.unchanged.forget(&scene);
             }
@@ -682,6 +697,7 @@ impl Ppu {
                 self.before_oam_access(at);
                 self.before_objects_change(at);
                 self.hardware.oam.write(value);
+                self.lines.oam_changed();
             }
             0x15 => self.hardware.vram.mode = value,
             0x16 | 0x17 => {
@@ -702,6 +718,7 @@ impl Ppu {
             0x22 => {
                 if self.hardware.cgram.would_change(value) {
                     self.before_pixels_change(at);
+                    self.kept.colours_changed();
                     self.unchanged.colours_changed();
                 }
                 self.hardware.cgram.write(value);
@@ -712,11 +729,10 @@ impl Ppu {
     }
 
     fn write_picture(&mut self, reg: u8, value: u8, at: Beam) {
-        let mut regs = self.hardware.regs;
-        regs.write(reg, value, &mut self.hardware.latches);
-        if regs == self.hardware.regs {
+        let Some(change) = self.hardware.regs.prepare_write(reg, value, &mut self.hardware.latches)
+        else {
             return;
-        }
+        };
         match reg {
             0x01 => self.before_objects_change(at),
             // Lines look at these when they start, also with the screen off.
@@ -726,10 +742,10 @@ impl Ppu {
                 self.draw(at.clock);
             }
             // Programs use the matrix to multiply in other modes.
-            0x1A..=0x20 if regs.mode() != 7 => {}
+            0x1A..=0x20 if self.hardware.regs.mode() != 7 => {}
             _ => self.before_pixels_change(at),
         }
-        self.hardware.regs = regs;
+        self.hardware.regs.apply(change);
     }
 
     /// The OAM address is loaded again when the screen is turned on, and by any write in

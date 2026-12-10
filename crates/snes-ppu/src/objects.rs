@@ -206,7 +206,7 @@ impl Search {
         // It is not worth it to sort all objects for a part of a line.
         let sorted = lines.and_then(|lines| {
             let whole = from == 0 && until == ALL;
-            (whole || lines.fits(oam, regs)).then(|| lines.get(oam, regs, line))
+            (whole || lines.fits(regs)).then(|| lines.get(oam, regs, line))
         });
         let mut new = match sorted {
             Some(objects) => {
@@ -290,10 +290,9 @@ impl Search {
 }
 
 /// All objects, sorted into the lines that find them. This is done again only when OAM,
-/// the sizes or interlace changed. It remembers these, so it cannot be old.
+/// the sizes or interlace changed.
 #[derive(Clone, Debug)]
 pub struct Lines {
-    oam: [u8; 544],
     sizes: u8,
     interlace: bool,
     sorted: bool,
@@ -304,27 +303,29 @@ pub struct Lines {
 impl Lines {
     /// With nothing sorted.
     pub fn new() -> Self {
-        Lines { oam: [0; 544], sizes: 0, interlace: false, sorted: false, objects: [0; MOST_LINES] }
+        Lines { sizes: 0, interlace: false, sorted: false, objects: [0; MOST_LINES] }
+    }
+
+    /// Marks the sorted lines stale after OAM changes or a state load.
+    pub fn oam_changed(&mut self) {
+        self.sorted = false;
     }
 
     /// Whether what was sorted is still right.
-    fn fits(&self, oam: &Oam, regs: &Registers) -> bool {
-        self.sorted
-            && self.sizes == regs.obsel >> 5
-            && self.interlace == regs.object_interlace()
-            && self.oam == oam.bytes
+    #[inline]
+    fn fits(&self, regs: &Registers) -> bool {
+        self.sorted && self.sizes == regs.obsel >> 5 && self.interlace == regs.object_interlace()
     }
 
     /// The objects that are found on a line.
     fn get(&mut self, oam: &Oam, regs: &Registers, line: u16) -> u128 {
-        if !self.fits(oam, regs) {
+        if !self.fits(regs) {
             self.sort(oam, regs);
         }
         self.objects[usize::from(line)]
     }
 
     fn sort(&mut self, oam: &Oam, regs: &Registers) {
-        self.oam = oam.bytes;
         self.sizes = regs.obsel >> 5;
         self.interlace = regs.object_interlace();
         self.sorted = true;

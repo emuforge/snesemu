@@ -216,6 +216,34 @@ impl Buffer {
         self.interlaced = interlaced;
     }
 
+    /// Returns the slice in the buffer to draw into directly when a piece fits as-is, or `None`
+    /// when a low-res piece has to be doubled onto an already high-res row.
+    pub fn target_mut(
+        &mut self,
+        line: u16,
+        field: u16,
+        place: Range<usize>,
+        hires: bool,
+    ) -> Option<&mut [u16]> {
+        let row = self.row(line, field);
+        let kind = &mut self.rows[row];
+        let pixels = &mut self.pixels[row * STRIDE..][..STRIDE];
+        if place.start == 0 {
+            *kind = Row::Low;
+        }
+        if hires {
+            if *kind == Row::Low {
+                double(pixels, place.start);
+                *kind = Row::High;
+            }
+            Some(&mut pixels[place.start * 2..place.end * 2])
+        } else if *kind == Row::Low {
+            Some(&mut pixels[place])
+        } else {
+            None
+        }
+    }
+
     /// Draws the pixels `place` of `line`, which counts from 0. `colours` starts with two
     /// for each pixel if `hires` is set, and otherwise with one. The pieces of a line come
     /// from left to right.

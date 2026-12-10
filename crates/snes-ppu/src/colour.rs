@@ -102,6 +102,8 @@ pub struct FixedMath {
 pub struct Palette {
     colours: [u16; 256],
     level: u8,
+    /// Whether CGRAM may have changed since `colours` was copied.
+    dirty: bool,
     dark: [u16; 256],
     /// What `with_math` was made with.
     math: Option<FixedMath>,
@@ -115,32 +117,78 @@ impl Palette {
         Palette {
             colours: [0; 256],
             level: 0,
+            dirty: true,
             dark: [0; 256],
             math: None,
             with_math: [[0; 256]; 2],
         }
     }
 
-    /// The colours with this brightness.
-    pub fn get(&mut self, colours: &[u16; 256], level: u8) -> &[u16; 256] {
-        if self.level != level || self.colours != *colours {
+    /// Marks CGRAM changed, so the next lookup refreshes `dark` and `with_math`.
+    #[inline]
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Refreshes the cached darkened palette when CGRAM or brightness changed.
+    #[inline]
+    fn refresh(&mut self, colours: &[u16; 256], level: u8, check_contents: bool) {
+        if self.level != level || self.dirty || (check_contents && self.colours != *colours) {
             self.level = level;
+            self.dirty = false;
             self.colours = *colours;
             self.dark = *colours;
             darken(&mut self.dark, level);
             self.math = None;
         }
+    }
+
+    /// The colours with this brightness, assuming [`Palette::mark_dirty`] was called on every
+    /// CGRAM change.
+    #[inline]
+    pub fn get_tracked(&mut self, colours: &[u16; 256], level: u8) -> &[u16; 256] {
+        self.refresh(colours, level, false);
+        &self.dark
+    }
+
+    /// The colours with this brightness, and then the same colours with math, assuming
+    /// [`Palette::mark_dirty`] was called on every CGRAM change.
+    #[inline]
+    pub fn get_with_math_tracked(
+        &mut self,
+        colours: &[u16; 256],
+        level: u8,
+        math: FixedMath,
+    ) -> &[u16; 512] {
+        self.refresh(colours, level, false);
+        self.finish_with_math(colours, level, math)
+    }
+
+    /// The colours with this brightness.
+    #[cfg(test)]
+    pub fn get(&mut self, colours: &[u16; 256], level: u8) -> &[u16; 256] {
+        self.refresh(colours, level, true);
         &self.dark
     }
 
     /// The colours with this brightness, and then the same colours with math.
+    #[cfg(test)]
     pub fn get_with_math(
         &mut self,
         colours: &[u16; 256],
         level: u8,
         math: FixedMath,
     ) -> &[u16; 512] {
-        self.get(colours, level);
+        self.refresh(colours, level, true);
+        self.finish_with_math(colours, level, math)
+    }
+
+    fn finish_with_math(
+        &mut self,
+        colours: &[u16; 256],
+        level: u8,
+        math: FixedMath,
+    ) -> &[u16; 512] {
         if self.math != Some(math) {
             self.math = Some(math);
             let [plain, mixed] = &mut self.with_math;

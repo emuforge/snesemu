@@ -187,7 +187,10 @@ impl Strip {
             solid &= solid - 1;
             let tile = self.tiles[(left + place) % COLUMNS];
             let address = usize::from(tile.rows & !FLIP_X ^ row);
-            let pixels = tiles::row::<WORDS>(scene.vram, address, tile.rows & FLIP_X != 0);
+            let pixels = tiles::row_aligned::<WORDS>(scene.vram, address, tile.rows & FLIP_X != 0);
+            if pixels == 0 {
+                continue;
+            }
             let at = MARGIN + (first + place) * 8 - fine;
             rows[used] = Row { pixels: pixels.to_le_bytes(), shared: tile.shared, at: at as u16 };
             used += 1;

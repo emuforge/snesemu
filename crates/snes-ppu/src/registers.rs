@@ -88,6 +88,21 @@ state_struct!(Registers {
     setini,
 });
 
+/// A pending write to a picture register that actually changes [`Registers`].
+#[derive(Clone, Copy, Debug)]
+pub enum PendingWrite {
+    /// A single byte field on `reg`.
+    Byte(u8, u8),
+    /// A 16-bit scroll register (`hofs` or `vofs`), and optionally its paired mode 7 scroll.
+    Scroll { layer: usize, vertical: bool, value: u16, m7: Option<(usize, i16)> },
+    /// A mode 7 matrix element ($211B-$211E).
+    Matrix(usize, i16),
+    /// A mode 7 centre coordinate ($211F-$2120).
+    Centre(usize, i16),
+    /// Fixed colour ($2132).
+    FixedColour(u16),
+}
+
 impl Registers {
     /// Whether they can be like this: they were loaded. Those that are not here have all values.
     pub fn is_sane(&self) -> bool {
@@ -127,53 +142,145 @@ impl Registers {
         }
     }
 
-    /// Writes a register. Those of the memory ports are not here, and do nothing.
-    pub fn write(&mut self, reg: u8, value: u8, latches: &mut Latches) {
+    /// Updates `latches` for writing `value` to `reg`, and returns `Some` only if the write
+    /// changes `self`. Call [`Registers::apply`] after catching up.
+    #[inline]
+    pub fn prepare_write(&self, reg: u8, value: u8, latches: &mut Latches) -> Option<PendingWrite> {
         let index = usize::from(reg);
         match reg {
-            0x00 => self.inidisp = value,
-            0x01 => self.obsel = value,
-            0x05 => self.bgmode = value,
-            0x06 => self.mosaic = value,
-            0x07..=0x0A => self.bgsc[index - 0x07] = value,
+            0x00 => (self.inidisp != value).then_some(PendingWrite::Byte(reg, value)),
+            0x01 => (self.obsel != value).then_some(PendingWrite::Byte(reg, value)),
+            0x05 => (self.bgmode != value).then_some(PendingWrite::Byte(reg, value)),
+            0x06 => (self.mosaic != value).then_some(PendingWrite::Byte(reg, value)),
+            0x07..=0x0A => {
+                (self.bgsc[index - 0x07] != value).then_some(PendingWrite::Byte(reg, value))
+            }
             0x0B | 0x0C => {
                 let layer = (index - 0x0B) * 2;
-                self.tiles[layer] = value & 0x0F;
-                self.tiles[layer + 1] = value >> 4;
+                let changed =
+                    self.tiles[layer] != (value & 0x0F) || self.tiles[layer + 1] != (value >> 4);
+                changed.then_some(PendingWrite::Byte(reg, value))
             }
             0x0D..=0x14 => {
-                if reg < 0x0F {
-                    self.m7_scroll[index - 0x0D] = signed_13(latches.mode7(value));
-                }
-                let layer = (index - 0x0D) / 2;
-                if reg & 1 == 1 {
-                    self.hofs[layer] = latches.horizontal(value) & 0x3FF;
+                let m7 = if reg < 0x0F {
+                    let axis = index - 0x0D;
+                    let m7_val = signed_13(latches.mode7(value));
+                    Some((axis, m7_val))
                 } else {
-                    self.vofs[layer] = latches.vertical(value) & 0x3FF;
-                }
+                    None
+                };
+                let layer = (index - 0x0D) / 2;
+                let vertical = reg & 1 == 0;
+                let scroll = if !vertical {
+                    latches.horizontal(value) & 0x3FF
+                } else {
+                    latches.vertical(value) & 0x3FF
+                };
+                let old_scroll = if vertical { self.vofs[layer] } else { self.hofs[layer] };
+                let m7_changed = m7.is_some_and(|(axis, v)| self.m7_scroll[axis] != v);
+                (old_scroll != scroll || m7_changed).then_some(PendingWrite::Scroll {
+                    layer,
+                    vertical,
+                    value: scroll,
+                    m7,
+                })
             }
-            0x1A => self.m7sel = value,
-            0x1B..=0x1E => self.matrix[index - 0x1B] = latches.mode7(value).cast_signed(),
-            0x1F | 0x20 => self.m7_centre[index - 0x1F] = signed_13(latches.mode7(value)),
-            0x23..=0x25 => self.window_select[index - 0x23] = value,
-            0x26..=0x29 => self.window_edges[index - 0x26] = value,
-            0x2A | 0x2B => self.window_logic[index - 0x2A] = value,
-            0x2C | 0x2D => self.screens[index - 0x2C] = value,
-            0x2E | 0x2F => self.windowed[index - 0x2E] = value,
-            0x30 => self.cgwsel = value,
-            0x31 => self.cgadsub = value,
+            0x1A => (self.m7sel != value).then_some(PendingWrite::Byte(reg, value)),
+            0x1B..=0x1E => {
+                let idx = index - 0x1B;
+                let v = latches.mode7(value).cast_signed();
+                (self.matrix[idx] != v).then_some(PendingWrite::Matrix(idx, v))
+            }
+            0x1F | 0x20 => {
+                let idx = index - 0x1F;
+                let v = signed_13(latches.mode7(value));
+                (self.m7_centre[idx] != v).then_some(PendingWrite::Centre(idx, v))
+            }
+            0x23..=0x25 => (self.window_select[index - 0x23] != value)
+                .then_some(PendingWrite::Byte(reg, value)),
+            0x26..=0x29 => {
+                (self.window_edges[index - 0x26] != value).then_some(PendingWrite::Byte(reg, value))
+            }
+            0x2A | 0x2B => {
+                (self.window_logic[index - 0x2A] != value).then_some(PendingWrite::Byte(reg, value))
+            }
+            0x2C | 0x2D => {
+                (self.screens[index - 0x2C] != value).then_some(PendingWrite::Byte(reg, value))
+            }
+            0x2E | 0x2F => {
+                (self.windowed[index - 0x2E] != value).then_some(PendingWrite::Byte(reg, value))
+            }
+            0x30 => (self.cgwsel != value).then_some(PendingWrite::Byte(reg, value)),
+            0x31 => (self.cgadsub != value).then_some(PendingWrite::Byte(reg, value)),
             0x32 => {
+                let mut fixed = self.fixed_colour;
                 let level = u16::from(value & 0x1F);
-                for channel in 0..3 {
-                    if value & (0x20 << channel) != 0 {
-                        let shift = channel * 5;
-                        self.fixed_colour =
-                            (self.fixed_colour & !(0x1F << shift)) | (level << shift);
+                if value & 0x20 != 0 {
+                    fixed = (fixed & !0x001F) | level;
+                }
+                if value & 0x40 != 0 {
+                    fixed = (fixed & !0x03E0) | (level << 5);
+                }
+                if value & 0x80 != 0 {
+                    fixed = (fixed & !0x7C00) | (level << 10);
+                }
+                (self.fixed_colour != fixed).then_some(PendingWrite::FixedColour(fixed))
+            }
+            0x33 => (self.setini != value).then_some(PendingWrite::Byte(reg, value)),
+            _ => None,
+        }
+    }
+
+    /// Applies a change prepared by [`Registers::prepare_write`].
+    #[inline]
+    pub fn apply(&mut self, change: PendingWrite) {
+        match change {
+            PendingWrite::Byte(reg, value) => {
+                let index = usize::from(reg);
+                match reg {
+                    0x00 => self.inidisp = value,
+                    0x01 => self.obsel = value,
+                    0x05 => self.bgmode = value,
+                    0x06 => self.mosaic = value,
+                    0x07..=0x0A => self.bgsc[index - 0x07] = value,
+                    0x0B | 0x0C => {
+                        let layer = (index - 0x0B) * 2;
+                        self.tiles[layer] = value & 0x0F;
+                        self.tiles[layer + 1] = value >> 4;
                     }
+                    0x1A => self.m7sel = value,
+                    0x23..=0x25 => self.window_select[index - 0x23] = value,
+                    0x26..=0x29 => self.window_edges[index - 0x26] = value,
+                    0x2A | 0x2B => self.window_logic[index - 0x2A] = value,
+                    0x2C | 0x2D => self.screens[index - 0x2C] = value,
+                    0x2E | 0x2F => self.windowed[index - 0x2E] = value,
+                    0x30 => self.cgwsel = value,
+                    0x31 => self.cgadsub = value,
+                    0x33 => self.setini = value,
+                    _ => {}
                 }
             }
-            0x33 => self.setini = value,
-            _ => {}
+            PendingWrite::Scroll { layer, vertical, value, m7 } => {
+                if let Some((axis, v)) = m7 {
+                    self.m7_scroll[axis] = v;
+                }
+                if vertical {
+                    self.vofs[layer] = value;
+                } else {
+                    self.hofs[layer] = value;
+                }
+            }
+            PendingWrite::Matrix(idx, value) => self.matrix[idx] = value,
+            PendingWrite::Centre(idx, value) => self.m7_centre[idx] = value,
+            PendingWrite::FixedColour(value) => self.fixed_colour = value,
+        }
+    }
+
+    /// Writes a register. Those of the memory ports are not here, and do nothing.
+    #[cfg(test)]
+    pub fn write(&mut self, reg: u8, value: u8, latches: &mut Latches) {
+        if let Some(change) = self.prepare_write(reg, value, latches) {
+            self.apply(change);
         }
     }
 

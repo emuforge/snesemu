@@ -25,11 +25,8 @@ pub(crate) fn decode(header: u8, bytes: [u8; 2], ring: &mut [i16; 12], at: usize
         (nibbles << 28) >> 28,
     ];
     // Shifts above 12 leave only the sign, at the place it has with 12.
-    let inputs = if shift <= 12 {
-        raw.map(|n| (n << shift) >> 1)
-    } else {
-        raw.map(|n| (n >> 3) << 11)
-    };
+    let inputs =
+        if shift <= 12 { raw.map(|n| (n << shift) >> 1) } else { raw.map(|n| (n >> 3) << 11) };
     let out: &mut [i16; 4] = (&mut ring[at..at + 4]).try_into().expect("4 samples");
     match (header >> 2) & 3 {
         0 => decode_filter::<0>(inputs, old, older, out),
