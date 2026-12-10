@@ -782,6 +782,40 @@ impl Bus {
         self.chip.as_ref().is_some_and(|chip| chip.has_register(address))
     }
 
+    /// The HVBJOY (`$4212`) status bits at `clock`, assuming events up to `clock` are in sync.
+    #[inline]
+    pub(super) fn hvbjoy_bits_at(&self, clock: u64) -> u8 {
+        let line_clock = clock - self.line.start;
+        let h_blank = !(at::H_BLANK_END..at::H_BLANK).contains(&line_clock);
+        u8::from(self.vblank) << 7 | u8::from(h_blank) << 6 | u8::from(self.pads_busy)
+    }
+
+    /// The next clock at which H-blank (bit 6 of HVBJOY) changes within the current line.
+    #[inline]
+    pub(super) fn hvbjoy_edge(&self) -> u64 {
+        let line_clock = self.clock - self.line.start;
+        if line_clock < at::H_BLANK_END {
+            self.line.start + at::H_BLANK_END
+        } else if line_clock < at::H_BLANK {
+            self.line.start + at::H_BLANK
+        } else {
+            self.line_end
+        }
+    }
+
+    /// Ensures a running Super FX has looked ahead and updates `chip_at`/`next`.
+    /// When `require_no_irq` is true, returns `0` if the GSU's raw IRQ flag is set.
+    pub(super) fn gsu_still_until(&mut self, require_no_irq: bool) -> u64 {
+        let Some(chip) = &mut self.chip else { return 0 };
+        if require_no_irq && chip.gsu_status_byte(0x3031).is_none() {
+            return 0;
+        }
+        let (rom, ram) = self.cartridge.memories();
+        let until = chip.gsu_still_until(self.clock, require_no_irq, rom, ram);
+        self.look_at_chip();
+        until
+    }
+
     /// Reads from the B-bus, $2100 to $21FF.
     pub(crate) fn read_b(&mut self, address: u8) -> u8 {
         self.sync();

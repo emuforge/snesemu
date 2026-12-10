@@ -213,3 +213,99 @@ fn passing_waits_gives_the_same_as_running_them() {
         assert!(passed.iter().all(|&cycles| cycles > 100_000), "{kind:?}: {passed:?}");
     }
 }
+
+/// Runs a small program in main memory (at `$7E:2000`) with and without wait passing and checks
+/// bit-exact state and picture/sound/memory equality on every frame.
+fn check_polling_program(kind: Kind, code: &[u8], frames: usize) -> u64 {
+    let mut random = Random(0x5A17_CAFE);
+    let mut file = game(&mut random, kind);
+    let is_hirom =
+        matches!(kind, Kind::Plain(Map::HiRom) | Kind::Dsp1 | Kind::Spc7110 | Kind::Srtc);
+    let upper = if is_hirom { 0x8000 } else { 0 };
+    let bank = &mut file[upper..upper + 0x8000];
+    bank[12..15].copy_from_slice(&[0x00, 0x20, 0x7E]);
+    let settings = Settings { video: Some(Video::Ntsc), memory: 0, time: TIME };
+    let mut console = Console::load_with(&file, &settings, others).expect("a game");
+    let memory = console.bus.main_memory_mut();
+    memory[0x100..0x110].copy_from_slice(&[0x40; 0x10]);
+    memory[usize::from(IN_MEMORY)..][..code.len()].copy_from_slice(code);
+
+    let mut exact = console.clone();
+    exact.waits.off = true;
+    for frame in 0..frames {
+        console.run_frame([0; 2]);
+        exact.run_frame([0; 2]);
+        assert!(look_the_same(&console, &exact), "{kind:?} frame {frame}");
+        assert_eq!(console.save_state(), exact.save_state(), "{kind:?} frame {frame}");
+    }
+    assert_eq!(exact.waits.passed, [0; 2]);
+    console.waits.passed[1]
+}
+
+#[test]
+fn passing_register_and_chip_waits_gives_the_same_as_running_them() {
+    // 1. $4212 (HVBJOY: V-blank, H-blank, auto-joypad) and $4210 (RDNMI) polling loops.
+    let mut code = Vec::new();
+    // Enable auto-joypad (no NMI so RDNMI stays readable until cleared).
+    store(&mut code, 0x4200, 0x01);
+    let loop_start = code.len();
+    // Wait for V-blank via $4212: LDA $4212; AND #$80; BEQ -7
+    code.extend([0xAD, 0x12, 0x42, 0x29, 0x80, 0xF0, 0xF9]);
+    // Wait for auto-joypad done: LDA $4212; AND #$01; BNE -7
+    code.extend([0xAD, 0x12, 0x42, 0x29, 0x01, 0xD0, 0xF9]);
+    // Wait for V-blank end: LDA $4212; AND #$80; BNE -7
+    code.extend([0xAD, 0x12, 0x42, 0x29, 0x80, 0xD0, 0xF9]);
+    // Wait for H-blank: LDA $4212; AND #$40; BEQ -7
+    code.extend([0xAD, 0x12, 0x42, 0x29, 0x40, 0xF0, 0xF9]);
+    // Clear RDNMI, then wait for next V-blank via $4210: LDA $4210; BPL -5
+    code.extend([0xAD, 0x10, 0x42, 0xAD, 0x10, 0x42, 0x10, 0xFB]);
+    let [lo, hi] = (IN_MEMORY + loop_start as u16).to_le_bytes();
+    code.extend([0x4C, lo, hi]);
+    let passed = check_polling_program(Kind::Plain(Map::LoRom), &code, 6);
+    assert!(passed > 150_000, "HVBJOY/RDNMI passed only {passed} cycles");
+
+    // 2. Super FX 8-bit ($3030) and 16-bit ($3030/$3031) polling loops, masked and unmasked.
+    for (cfgr, wide) in [(0x00u8, false), (0x80, false), (0x80, true)] {
+        let mut sfx = Vec::new();
+        // Load a tiny GSU loop into code cache at $3100:
+        // IWT R12,#$0800 (FC 00 08), MOVE R13,R15 (2D 1F? no: WITH R15=2F, TO R13=1D), LOOP (3C), NOP (01), STOP (00), NOP (01)
+        let gsu_prog: [u8; 16] = [
+            0xFC, 0x00, 0x08, 0x2F, 0x1D, 0x3C, 0x01, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0x01, 0x01,
+        ];
+        // Write GSU program to $3100..=$310F (writing $310F marks cache line 0 loaded).
+        for (i, &b) in gsu_prog.iter().enumerate() {
+            store(&mut sfx, 0x3100 + i as u16, b);
+        }
+        store(&mut sfx, 0x3037, cfgr);
+        store(&mut sfx, 0x303A, 0x18); // RON | RAN
+        store(&mut sfx, 0x3034, 0x00); // PBR = 0
+        let start = sfx.len();
+        // Start GSU at $0000 (cached line 0, since CBR=0 after halt):
+        store(&mut sfx, 0x301E, 0x00);
+        store(&mut sfx, 0x301F, 0x00);
+        if wide {
+            // REP #$20; LDA #$0020; BIT $3030; BNE -5; SEP #$20
+            sfx.extend([0xC2, 0x20, 0xA9, 0x20, 0x00, 0x2C, 0x30, 0x30, 0xD0, 0xFB, 0xE2, 0x20]);
+        } else {
+            // LDA $3030; AND #$20; BNE -7
+            sfx.extend([0xAD, 0x30, 0x30, 0x29, 0x20, 0xD0, 0xF9]);
+        }
+        // Clear IRQ flag in SFR high byte, then restart.
+        sfx.extend([0xAD, 0x31, 0x30]);
+        let [lo, hi] = (IN_MEMORY + start as u16).to_le_bytes();
+        sfx.extend([0x4C, lo, hi]);
+        let passed = check_polling_program(Kind::SuperFx, &sfx, 6);
+        assert!(passed > 100_000, "SuperFX cfgr={cfgr:02X} wide={wide} passed only {passed}");
+    }
+
+    // 3. SA-1 I-RAM ($3010) and SFR ($2300) polling while SA-1 is stopped in reset.
+    let mut sa1 = Vec::new();
+    store(&mut sa1, 0x4200, 0x00);
+    // Keep SA-1 in reset ($2200 = $20), poll $3010 and $2300 forever.
+    store(&mut sa1, 0x2200, 0x20);
+    // LDA $3010; ORA $2300; BEQ -8
+    sa1.extend([0xAD, 0x10, 0x30, 0x0D, 0x00, 0x23, 0xF0, 0xF8]);
+    let passed = check_polling_program(Kind::Sa1, &sa1, 4);
+    assert!(passed > 100_000, "SA-1 wait passed only {passed}");
+}

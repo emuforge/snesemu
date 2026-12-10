@@ -198,7 +198,7 @@ impl Chip {
     }
 
     /// The first time at which WAI can end by itself. It may have passed.
-    fn wakes(&self) -> u64 {
+    pub(crate) fn wakes(&self) -> u64 {
         if self.signals.nmi_latch || self.irq() {
             return self.clock;
         }

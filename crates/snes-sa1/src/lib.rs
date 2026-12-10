@@ -303,13 +303,39 @@ impl Sa1 {
         rom.get(self.rom_address(address, rom.len())?).copied()
     }
 
+    /// The time up to which [`Sa1::waits`] is true (inclusive). `0` if it does not wait.
+    #[inline]
+    #[must_use]
+    pub fn waits_until(&self) -> u64 {
+        let until = self.waiting.until();
+        if until != 0 {
+            return until;
+        }
+        if self.chip.is_unsettled()
+            || self.chip.dma.conversion.is_some()
+            || self.chip.dma.stops_until().is_some()
+        {
+            return 0;
+        }
+        if !self.chip.signals.runs() || self.cpu.next == Next::Stopped {
+            return NEVER;
+        }
+        if self.cpu.next == Next::Wait {
+            let wakes = self.chip.wakes();
+            if wakes > self.chip.now {
+                return wakes - 1;
+            }
+        }
+        0
+    }
+
     /// Whether the program waits until this time or a later one, so that nothing is different until then for the
     /// main processor. It only has to run for a write or a vector. [`Sa1::peek`] is what
     /// [`Sa1::read`] would give.
     #[inline]
     #[must_use]
     pub fn waits(&self, clock: u64) -> bool {
-        clock <= self.waiting.until()
+        clock <= self.waits_until()
     }
 
     /// What [`Sa1::read`] gives as the chip is now, when there is no conversion. It has run up to that

@@ -437,6 +437,56 @@ impl Chip {
         }
     }
 
+    /// Time up to which an SA-1 waits (inclusive), or `0` for other chips / active SA-1.
+    pub(crate) fn sa1_waits_until(&self) -> u64 {
+        match self {
+            Self::Sa1(sa1) => sa1.waits_until(),
+            _ => 0,
+        }
+    }
+
+    /// Whether `address` is a readable SA-1 address whose value cannot change until `clock`.
+    pub(crate) fn is_sa1_still(&self, address: u32, clock: u64, rom: &[u8], ram: &[u8]) -> bool {
+        match self {
+            Self::Sa1(sa1) => sa1.waits(clock) && sa1.peek(address, rom, ram).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether this chip is a Super FX.
+    pub(crate) const fn is_super_fx(&self) -> bool {
+        matches!(self, Self::SuperFx(..))
+    }
+
+    /// Whether `address` is a running Super FX's SFR low byte (`Some(0)`) or high byte when
+    /// its raw IRQ flag is clear (`Some(1)`).
+    pub(crate) fn gsu_status_byte(&self, address: u32) -> Option<u8> {
+        match self {
+            Self::SuperFx(gsu, ..) if gsu.running() => {
+                let byte = gsu.status_byte(address)?;
+                (byte == 0 || !gsu.irq_flag()).then_some(byte)
+            }
+            _ => None,
+        }
+    }
+
+    /// Ensures a running Super FX has looked ahead (up to `FARTHEST`) and returns
+    /// the time up to which `GO` stays set, or `0` if not ahead.
+    pub(crate) fn gsu_still_until(
+        &mut self,
+        clock: u64,
+        need_high: bool,
+        rom: &[u8],
+        ram: &mut [u8],
+    ) -> u64 {
+        match self {
+            Self::SuperFx(gsu, _, ahead) => {
+                ahead.look_running(gsu, clock, clock + FARTHEST, need_high, rom, ram)
+            }
+            _ => 0,
+        }
+    }
+
     /// Something else changes the cartridge's RAM. Its next event can be earlier then.
     pub(crate) fn forget(&mut self) {
         if let Self::Sa1(sa1) = self {
@@ -474,7 +524,7 @@ impl Chip {
             Self::Cx4(chip) => chip.read(address, clock, rom, ram),
             Self::SuperFx(gsu, model, ahead) => match model.place(address) {
                 Place::Nothing => None,
-                Place::Registers => ahead.status(gsu, address, clock).or_else(|| {
+                Place::Registers => ahead.status_byte(gsu, address, clock).or_else(|| {
                     ahead.settle(gsu, clock, rom, ram);
                     gsu.read(address, clock, rom, ram)
                 }),

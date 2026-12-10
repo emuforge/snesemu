@@ -193,7 +193,11 @@ impl Gsu {
         let Prefix { source: from, target, alt, with } = prefix;
         let source = self.register(from);
         let n = opcode & 0xf;
-        let mut outcome = STEP_PLAIN;
+        let mut outcome = if L::TRACK_PREFIX && (prefix.alt != 0 || prefix.with) {
+            STEP_STATUS
+        } else {
+            STEP_PLAIN
+        };
 
         // No arm has a condition, so this is one jump. The same with opcodes was a few comparisons and
         // then a jump, and took 9% more time in all of a game.
@@ -251,7 +255,12 @@ impl Gsu {
                 }
             }
             // WITH
-            Kind::With => self.prefix = Prefix { source: n, target: n, with: true, alt },
+            Kind::With => {
+                self.prefix = Prefix { source: n, target: n, with: true, alt };
+                if L::TRACK_PREFIX {
+                    outcome = STEP_STATUS;
+                }
+            }
             // STW, STB
             Kind::Store => {
                 let address = self.register(n);
@@ -273,7 +282,12 @@ impl Gsu {
                 outcome = STEP_STATUS;
             }
             // ALT1, ALT2, ALT3. They are added to what is there.
-            Kind::Alt => self.prefix = Prefix { alt: alt | (n - 0xc), ..prefix },
+            Kind::Alt => {
+                self.prefix = Prefix { alt: alt | (n - 0xc), ..prefix };
+                if L::TRACK_PREFIX {
+                    outcome = STEP_STATUS;
+                }
+            }
             // LDW, LDB
             Kind::Load => {
                 let address = self.register(n);

@@ -106,9 +106,20 @@ impl Gsu {
             | u8::from(self.overflow) << 4
     }
 
-    /// Whether an address is SFR's low byte.
-    pub(crate) fn is_status(&self, address: u32) -> bool {
-        matches!(self.model.port(address), Port::Control(0x30))
+    /// Whether an address is SFR's low byte (`Some(0)`) or high byte (`Some(1)`).
+    #[inline]
+    pub fn status_byte(&self, address: u32) -> Option<u8> {
+        match self.model.port(address) {
+            Port::Control(0x30) => Some(0),
+            Port::Control(0x31) => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Whether the raw IRQ flag in SFR's high byte is set (even if masked in CFGR).
+    #[inline]
+    pub const fn irq_flag(&self) -> bool {
+        self.irq
     }
 
     /// The main processor writes to a register, at a time that is not before the last one. Only

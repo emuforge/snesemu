@@ -56,6 +56,8 @@ pub struct Ahead {
     over: usize,
     /// How often it still keeps SFR.
     watched: u8,
+    /// Whether the current `undo.steps` also tracked prefix changes for SFR high byte (`$3031`).
+    has_high: bool,
 }
 
 /// What it has is no part of the GSU's state.
@@ -86,21 +88,26 @@ struct Step {
     ready: u64,
     waits: bool,
     flags: u8,
+    /// SFR high byte without bit 7 (IRQ): `alt | (with << 4)`.
+    high: u8,
 }
 
 impl Undo {
     /// Where the parts are: the flags are at the bottom, where SFR has them.
     const WAITS: u64 = 1;
     const READY: u32 = 8;
+    const PREFIX: u32 = 19;
     const BEGAN: u32 = 24;
     /// No read of the ROM buffer ends later than this after its instruction began.
-    const LATEST: u64 = (1 << (Self::BEGAN - Self::READY)) - 1;
+    const LATEST: u64 = (1 << (Self::PREFIX - Self::READY)) - 1;
 
     #[inline]
     fn add(&mut self, began: u64, gsu: &Gsu) {
         let ready = gsu.rom_ready.saturating_sub(began);
         debug_assert!(ready <= Self::LATEST);
+        let prefix = u64::from(gsu.prefix.alt & 3) | u64::from(gsu.prefix.with) << 2;
         self.steps[self.done & (STEPS - 1)] = (began - self.start) << Self::BEGAN
+            | prefix << Self::PREFIX
             | ready << Self::READY
             | u64::from(gsu.flags())
             | u64::from(gsu.rom_waiting);
@@ -110,18 +117,22 @@ impl Undo {
     fn step(&self, index: usize) -> Step {
         let step = self.steps[index];
         let began = self.start + (step >> Self::BEGAN);
+        let prefix = (step >> Self::PREFIX) as u8;
         Step {
             ready: began + (step >> Self::READY & Self::LATEST),
             waits: step & Self::WAITS != 0,
             flags: step as u8 & !(Self::WAITS as u8),
+            high: (prefix & 3) | ((prefix & 4) << 2),
         }
     }
 }
 
-/// Keeps what is needed to undo a run, and SFR if `STATUS` says so.
-struct Keeps<'a, const STATUS: bool>(&'a mut Undo);
+/// Keeps what is needed to undo a run, and SFR if `STATUS` says so (plus prefix changes if `HIGH`).
+struct Keeps<'a, const STATUS: bool, const HIGH: bool>(&'a mut Undo);
 
-impl<const STATUS: bool> Log for Keeps<'_, STATUS> {
+impl<const STATUS: bool, const HIGH: bool> Log for Keeps<'_, STATUS, HIGH> {
+    const TRACK_PREFIX: bool = HIGH;
+
     #[inline]
     fn note(&mut self, index: usize, old: u8) {
         self.0.bytes[self.0.used] = (index as u32) << 8 | u32::from(old);
@@ -157,6 +168,7 @@ impl Ahead {
             undo: Undo { bytes: [0; ROOM], used: 0, start: 0, steps: [0; STEPS], done: 0 },
             over: 0,
             watched: 0,
+            has_high: false,
         }
     }
 
@@ -190,18 +202,69 @@ impl Ahead {
         // STOP is not ended here. So nothing that the main processor can see without
         // `settle` changes.
         if self.watched == 0 {
-            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<false>(&mut self.undo)));
+            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<false, false>(&mut self.undo)));
         } else {
             self.watched -= 1;
             // What SFR has before the first instruction. It counts as one that is over.
             self.undo.start = clock.min(gsu.clock);
             self.undo.add(self.undo.start, gsu);
-            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<true>(&mut self.undo)));
+            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<true, false>(&mut self.undo)));
         }
         // This is where `run` ended. It ends early for STOP and when the log is full.
         // Until STOP ends, or the next instruction starts, nothing is done.
         self.until = gsu.clock.min(end);
         gsu.next_event()
+    }
+
+    /// The time up to which the GSU has already run ahead and stays running (`GO` set).
+    /// `0` if it is not ahead.
+    #[inline]
+    #[must_use]
+    pub fn until(&self) -> u64 {
+        self.until
+    }
+
+    /// Runs the GSU ahead while it is running (even if its interrupt is masked in CFGR), up to
+    /// `limit`, and returns the time up to which `GO` is guaranteed to remain set (`0` if not ahead).
+    /// When `need_high` is true, prefix changes are also logged so SFR high byte (`$3031`) can be
+    /// served without undoing.
+    pub fn look_running(
+        &mut self,
+        gsu: &mut Gsu,
+        clock: u64,
+        limit: u64,
+        need_high: bool,
+        rom: &[u8],
+        ram: &mut [u8],
+    ) -> u64 {
+        if clock < self.until && (!need_high || self.has_high) {
+            return self.until;
+        }
+        if clock < self.until {
+            // Already ahead without high-byte tracking; settle once to switch to high-byte tracking.
+            self.settle(gsu, clock, rom, ram);
+        } else {
+            self.keep();
+            gsu.run_to(clock, rom, ram);
+        }
+        if !gsu.running || gsu.stopping || limit <= clock {
+            return 0;
+        }
+        let end = limit;
+        self.start.clone_from(gsu);
+        let pace = gsu.pace();
+        // Keep SFR steps so boundary `$3030`/`$3031` reads before `self.until` never trigger an undo.
+        self.watched = WATCHED;
+        self.has_high = need_high;
+        self.undo.start = clock.min(gsu.clock);
+        self.undo.add(self.undo.start, gsu);
+        if need_high {
+            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<true, true>(&mut self.undo)));
+        } else {
+            gsu.run(end, &mut Memory::new(rom, ram, pace, Keeps::<true, false>(&mut self.undo)));
+        }
+        self.until = gsu.clock.min(end);
+        self.until
     }
 
     /// Runs the GSU exactly to `clock`, as [`Gsu::run_to`] does. If it ran further, that is
@@ -231,7 +294,17 @@ impl Ahead {
     /// and does not count as disturbed. It only has SFR's low byte, while it is ahead and has kept
     /// it. `None` is that it does not have it. This also tells it what the main processor reads.
     pub fn status(&mut self, gsu: &Gsu, address: u32, clock: u64) -> Option<u8> {
-        if !gsu.is_status(address) {
+        if gsu.status_byte(address) != Some(0) {
+            return None;
+        }
+        self.status_byte(gsu, address, clock)
+    }
+
+    /// Like [`Ahead::status`], and also gives SFR's high byte (`$3031`) while the raw IRQ flag is
+    /// clear (so reading it has no side effect).
+    pub fn status_byte(&mut self, gsu: &Gsu, address: u32, clock: u64) -> Option<u8> {
+        let byte = gsu.status_byte(address)?;
+        if byte == 1 && (gsu.irq_flag() || !self.has_high) {
             return None;
         }
         self.watched = WATCHED;
@@ -249,9 +322,13 @@ impl Ahead {
                 self.over += rest.partition_point(|&step| step < limit);
             }
         }
-        let Step { ready, waits, flags } = self.undo.step(self.over);
-        // It runs, as it cannot stop before `until`.
-        Some(flags | 0x20 | u8::from(waits || ready > clock) << 6)
+        let Step { ready, waits, flags, high } = self.undo.step(self.over);
+        if byte == 0 {
+            // It runs, as it cannot stop before `until`.
+            Some(flags | 0x20 | u8::from(waits || ready > clock) << 6)
+        } else {
+            Some(high)
+        }
     }
 
     /// Forgets what it did, without undoing it: the GSU or the RAM was replaced at this time.
@@ -263,6 +340,7 @@ impl Ahead {
     /// What it ran ahead is not ahead any more.
     fn keep(&mut self) {
         self.until = 0;
+        self.has_high = false;
         (self.undo.used, self.undo.done, self.over) = (0, 0, 0);
     }
 }

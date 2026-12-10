@@ -6,6 +6,10 @@ use crate::timing::Pace;
 
 /// What is told about each byte of the RAM before it is written, and about each instruction.
 pub(crate) trait Log {
+    /// Whether `did` also needs to be called when `prefix.alt` or `prefix.with` changes
+    /// (for SFR high byte `$3031` tracking).
+    const TRACK_PREFIX: bool = false;
+
     /// The byte at `index` was `old`.
     fn note(&mut self, index: usize, old: u8);
 
