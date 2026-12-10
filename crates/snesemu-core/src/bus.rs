@@ -870,9 +870,11 @@ impl Bus {
                 self.arm();
             }
             0x420C => {
+                // `$420C` is always a 6-clock CPU cycle, so `hdma_at` would have fired before this
+                // write iff this cycle started at or after `hdma_at`.
                 if self.dma.hdma == 0
                     && self.hdma_at != self.line.start + at::HDMA_SETUP
-                    && self.clock >= self.hdma_at
+                    && self.clock >= self.hdma_at.saturating_add(6)
                 {
                     self.hdma_at = NEVER;
                 }

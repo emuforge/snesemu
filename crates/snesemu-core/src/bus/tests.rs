@@ -255,6 +255,39 @@ fn hdma_takes_at_most_466_clocks_and_none_when_it_is_off() {
 }
 
 #[test]
+fn enabling_hdma_on_the_cycle_crossing_hdma_at_still_runs_that_line() {
+    // Table: 2 lines sending 0x5A, 0xA5 to $2180 (WRAM port), then end.
+    let setup = |write_offset: i64| {
+        let mut bus = bus_with(&[0x82, 0x5A, 0xA5, 0x00], Video::Ntsc);
+        set_channel(&mut bus, 0, &[0x00, 0x80, 0x00, 0x80, 0x01, 0, 0, 0]);
+        bus.main_address = 0x10;
+        bus.main[0x10] = 0x00;
+        // Enable HDMA for line 0 setup, then disable it before line 0's HDMA transfer.
+        bus.write(0x420C, 0x01);
+        while bus.clock < at::HDMA_SETUP + 64 {
+            bus.idle();
+        }
+        bus.write(0x420C, 0x00);
+        // Advance into line 1 right to `at::HDMA + write_offset`.
+        let target = (bus.line_end + at::HDMA).checked_add_signed(write_offset).unwrap();
+        while bus.clock < target {
+            bus.idle();
+        }
+        bus.clock = target;
+        bus.arm();
+        // Enable HDMA on a 6-clock cycle starting at `target`, then run one more cycle.
+        bus.write(0x420C, 0x01);
+        bus.idle();
+        bus.main[0x10]
+    };
+
+    // Starting 4 clocks before `at::HDMA` ends 2 clocks after it: HDMA runs on line 1.
+    assert_eq!(setup(-4), 0x5A);
+    // Starting at `at::HDMA` means the idle HDMA slot passed before the write: no transfer.
+    assert_eq!(setup(0), 0x00);
+}
+
+#[test]
 fn hdma_ends_a_dma_on_its_channel_and_only_pauses_the_others() {
     for (hdma, sent) in [(0x01, false), (0x02, true)] {
         let mut bus = bus_with(&[0x7F, 0x00, 0x00], Video::Ntsc);
