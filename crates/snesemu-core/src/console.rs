@@ -324,6 +324,11 @@ impl Console {
         if lines == 0 {
             self.bus.extra_vblank_left = 0;
         }
+        let base_lines = match self.video {
+            Video::Ntsc => 262,
+            Video::Pal => 312,
+        };
+        self.bus.sound.set_overclock_scanlines(base_lines, u64::from(lines));
     }
 
     /// Sets the Super FX clock speed multiplier in percent (`100` = stock hardware).

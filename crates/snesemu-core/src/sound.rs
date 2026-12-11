@@ -67,6 +67,9 @@ pub struct Sound {
     part: u64,
     /// A switch: see [`Sound::set_exact`].
     exact: bool,
+    /// Optional scaled `(cycles, clocks)` ratio while scanline overclock is active so SPC700
+    /// pitch and tempo remain at 100% real time. Not saved.
+    overclock_ratio: Option<(u64, u64)>,
 }
 
 /// See [`Sound::ports`].
@@ -140,7 +143,7 @@ impl Stateful for Sound {
             timers.iter_mut().for_each(|timer| timer.catch_up(*now));
         }
         io.section(*b"SND ", 1, |io, _| {
-            let Self { cpu, rest, ratio: _, clock, part, exact: _ } = self;
+            let Self { cpu, rest, ratio: _, clock, part, exact: _, overclock_ratio: _ } = self;
             cpu.state(io);
             rest.state(io);
             clock.state(io);
@@ -195,7 +198,15 @@ impl Sound {
             passed: 0,
         };
         let cpu = Spc700::new(boot_vector());
-        Self { cpu, rest, ratio: ratio(video), clock: 0, part: 0, exact: false }
+        Self {
+            cpu,
+            rest,
+            ratio: ratio(video),
+            clock: 0,
+            part: 0,
+            exact: false,
+            overclock_ratio: None,
+        }
     }
 
     /// The reset button. Memory stays as it is, and the dividers of the timers go on.
@@ -222,6 +233,21 @@ impl Sound {
         self.exact = on;
     }
 
+    /// Scales the SPC700 clock ratio during extra VBlank scanline overclocking so audio keeps
+    /// normal 100% pitch, tempo, and 32 kHz sample count per frame (`extra_lines == 0` restores
+    /// stock hardware timing).
+    pub fn set_overclock_scanlines(&mut self, base_lines: u64, extra_lines: u64) {
+        if extra_lines == 0 {
+            self.overclock_ratio = None;
+            self.part %= self.ratio.1;
+        } else {
+            let (cycles, clocks) = self.ratio;
+            let new_clocks = clocks * (base_lines + extra_lines);
+            self.overclock_ratio = Some((cycles * base_lines, new_clocks));
+            self.part %= new_clocks;
+        }
+    }
+
     /// Runs up to a master clock, which is not before the last one, with all that it made.
     pub fn catch_up(&mut self, clock: u64) {
         self.run_to(clock);
@@ -230,11 +256,19 @@ impl Sound {
 
     /// Runs up to a master clock, as far as the main processor can see it: the S-DSP can be behind.
     fn run_to(&mut self, clock: u64) {
-        let (cycles, clocks) = self.ratio;
-        self.part += (clock - self.clock) * cycles;
-        self.clock = clock;
-        let count = self.part / clocks;
-        self.part %= clocks;
+        let count = if let Some((cycles, clocks)) = self.overclock_ratio {
+            let total = u128::from(self.part) + u128::from(clock - self.clock) * u128::from(cycles);
+            self.clock = clock;
+            self.part = (total % u128::from(clocks)) as u64;
+            (total / u128::from(clocks)) as u64
+        } else {
+            let (cycles, clocks) = self.ratio;
+            self.part += (clock - self.clock) * cycles;
+            self.clock = clock;
+            let count = self.part / clocks;
+            self.part %= clocks;
+            count
+        };
         if self.exact {
             (0..count).for_each(|_| self.exact_cycle());
         } else {

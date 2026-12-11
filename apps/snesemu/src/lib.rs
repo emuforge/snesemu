@@ -397,10 +397,6 @@ struct Game {
     ntsc: NtscFilter,
     #[cfg(feature = "ntsc")]
     hires_blend: u8,
-    #[cfg(feature = "speed")]
-    extra_scanlines: u16,
-    #[cfg(feature = "speed")]
-    resampled_sound: Vec<i16>,
     #[cfg(feature = "autofire")]
     turbo_rate: TurboRate,
     #[cfg(feature = "autofire")]
@@ -447,10 +443,6 @@ impl Game {
             ntsc: NtscFilter::new(),
             #[cfg(feature = "ntsc")]
             hires_blend: 0,
-            #[cfg(feature = "speed")]
-            extra_scanlines: 0,
-            #[cfg(feature = "speed")]
-            resampled_sound: Vec::new(),
             #[cfg(feature = "autofire")]
             turbo_rate: TurboRate::Off,
             #[cfg(feature = "autofire")]
@@ -512,22 +504,6 @@ impl Console for Game {
             held
         };
         self.console.run_frame([held_buttons(held[0]), held_buttons(held[1])]);
-
-        #[cfg(feature = "speed")]
-        if self.extra_scanlines > 0 {
-            let raw = self.console.sound();
-            let src_frames = raw.len() / 2;
-            let target_frames = (f64::from(Snes::SOUND_RATE) / self.frame_rate()).round() as usize;
-            if src_frames > 0 && target_frames > 0 {
-                self.resampled_sound.clear();
-                self.resampled_sound.reserve(target_frames * 2);
-                for i in 0..target_frames {
-                    let idx = ((i * src_frames) / target_frames).min(src_frames - 1) * 2;
-                    self.resampled_sound.push(raw[idx]);
-                    self.resampled_sound.push(raw[idx + 1]);
-                }
-            }
-        }
     }
 
     fn present(&mut self, screen: &mut Screen<'_>) -> Result<(), String> {
@@ -645,10 +621,6 @@ impl Console for Game {
     }
 
     fn sound(&self) -> &[i16] {
-        #[cfg(feature = "speed")]
-        if self.extra_scanlines > 0 && !self.resampled_sound.is_empty() {
-            return &self.resampled_sound;
-        }
         self.console.sound()
     }
 
@@ -717,11 +689,7 @@ impl Console for Game {
             #[cfg(feature = "speed")]
             CPU_OVERCLOCK => {
                 let oc = ScanlineOverclock::from_index(usize::try_from(value).unwrap_or(0));
-                self.extra_scanlines = oc.extra_scanlines();
-                self.console.set_extra_scanlines(self.extra_scanlines);
-                if self.extra_scanlines == 0 {
-                    self.resampled_sound.clear();
-                }
+                self.console.set_extra_scanlines(oc.extra_scanlines());
             }
             #[cfg(feature = "speed")]
             SUPERFX_SPEED => {
