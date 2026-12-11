@@ -458,6 +458,14 @@ impl Chip {
         matches!(self, Self::SuperFx(..))
     }
 
+    /// Sets the Super FX clock speed multiplier in percent (`100` = stock hardware).
+    pub(crate) fn set_superfx_speed(&mut self, percent: u32) {
+        if let Self::SuperFx(gsu, _, ahead) = self {
+            gsu.set_speed_percent(percent);
+            ahead.forget(0);
+        }
+    }
+
     /// Whether `address` is a running Super FX's SFR low byte (`Some(0)`) or high byte when
     /// its raw IRQ flag is clear (`Some(1)`).
     pub(crate) fn gsu_status_byte(&self, address: u32) -> Option<u8> {

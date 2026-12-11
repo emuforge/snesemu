@@ -138,7 +138,7 @@ impl Voice {
 
     /// The sample at the current position, from the four around it.
     #[inline]
-    fn interpolated(&self) -> i32 {
+    fn interpolated(&self, mode: gauss::Interpolation) -> i32 {
         let first = usize::from(self.next_group) + usize::from(self.position >> 12);
         let sample = |n| {
             // At most 8 + 7 + 3, so that it wraps once.
@@ -146,7 +146,7 @@ impl Voice {
             self.ring[if index < 12 { index } else { index - 12 }]
         };
         let fraction = usize::from(self.position >> 4 & 0xFF);
-        gauss::interpolate([sample(0), sample(1), sample(2), sample(3)], fraction)
+        gauss::interpolate_with(mode, [sample(0), sample(1), sample(2), sample(3)], fraction)
     }
 
     /// If it stays silent until it is keyed on.
@@ -243,6 +243,8 @@ pub struct Dsp {
 
     /// A setting, and no part of the chip.
     pub(crate) sound: bool,
+    /// Optional BRR sample interpolation override (not saved).
+    pub(crate) interpolation: gauss::Interpolation,
 }
 
 impl Default for Dsp {
@@ -286,7 +288,13 @@ impl Dsp {
             echo_enabled: 0,
             directory: 0,
             sound: true,
+            interpolation: gauss::Interpolation::Gaussian,
         }
+    }
+
+    /// Sets the voice sample interpolation mode (defaults to hardware [`gauss::Interpolation::Gaussian`]).
+    pub fn set_interpolation(&mut self, mode: gauss::Interpolation) {
+        self.interpolation = mode;
     }
 
     /// Turns the sound on or off. It is on at first, and a reset keeps it.
@@ -311,7 +319,8 @@ impl Dsp {
         for voice in registers.as_chunks_mut::<16>().0 {
             (voice[ENVX], voice[OUTX]) = (0, 0);
         }
-        *self = Self { registers, sound: self.sound, ..Self::new() };
+        *self =
+            Self { registers, sound: self.sound, interpolation: self.interpolation, ..Self::new() };
     }
 
     /// The step that [`Dsp::step`] does next, from 0 to 31.
@@ -579,6 +588,7 @@ impl Dsp {
     #[inline]
     fn voice_3c(&mut self, index: usize) {
         let bit = 1 << index;
+        let mode = self.interpolation;
         let voice = &mut self.voices[index];
         // Without an envelope, the sample is 0 whatever is played.
         voice.output = if voice.envelope.level == 0 {
@@ -587,7 +597,7 @@ impl Dsp {
             let sample = if self.noise_enabled & bit != 0 {
                 i32::from((self.noise << 1) as i16 >> 1)
             } else {
-                voice.interpolated()
+                voice.interpolated(mode)
             };
             ((sample * i32::from(voice.envelope.level)) >> 11) as i16
         };

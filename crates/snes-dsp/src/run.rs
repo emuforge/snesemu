@@ -57,6 +57,7 @@ struct Block<'a> {
     directory: u8,
     written: Written,
     samples: usize,
+    interpolation: gauss::Interpolation,
 }
 
 impl Block<'_> {
@@ -102,7 +103,7 @@ impl Block<'_> {
             new_block = false;
             if voice.position >= 0x4000 {
                 if sample >= first {
-                    raw[sample] = interpolated(&window, voice.position);
+                    raw[sample] = interpolated(&window, voice.position, self.interpolation);
                 }
                 played.conflict |= self.written.touches(voice.block, 9);
                 let first_byte = voice.block.wrapping_add(voice.offset.into());
@@ -127,7 +128,7 @@ impl Block<'_> {
             } else if modulator.is_none() {
                 let mut pos = voice.position;
                 while sample < samples && pos < 0x4000 {
-                    raw[sample] = interpolated(&window, pos);
+                    raw[sample] = interpolated(&window, pos, self.interpolation);
                     pos = (pos + base).min(0x7FFF);
                     sample += 1;
                 }
@@ -135,7 +136,7 @@ impl Block<'_> {
             } else {
                 while sample < samples && voice.position < 0x4000 {
                     if sample >= first {
-                        raw[sample] = interpolated(&window, voice.position);
+                        raw[sample] = interpolated(&window, voice.position, self.interpolation);
                     }
                     voice.position = (voice.position + pitch(sample)).min(0x7FFF);
                     sample += 1;
@@ -162,10 +163,10 @@ impl Voice {
 }
 
 #[inline]
-fn interpolated(window: &[i16; 12], position: u16) -> i16 {
+fn interpolated(window: &[i16; 12], position: u16, mode: gauss::Interpolation) -> i16 {
     let first = usize::from(position >> 12 & 7);
     let samples = [window[first], window[first + 1], window[first + 2], window[first + 3]];
-    gauss::interpolate(samples, usize::from(position >> 4 & 0xFF)) as i16
+    gauss::interpolate_with(mode, samples, usize::from(position >> 4 & 0xFF)) as i16
 }
 
 /// Adds a voice to one side of a mix.
@@ -305,7 +306,13 @@ impl Dsp {
         let mut levels = [0u16; BLOCK];
         let mut pending = (0, 0);
         let written = Written { start: echo_start, bytes };
-        let mut block = Block { ram, directory: self.directory, written, samples };
+        let mut block = Block {
+            ram,
+            directory: self.directory,
+            written,
+            samples,
+            interpolation: self.interpolation,
+        };
         for index in 0..8 {
             let voice = &mut self.voices[index];
             let bit = 1 << index;

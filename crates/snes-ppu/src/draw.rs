@@ -95,9 +95,15 @@ pub fn draw_into(
     previous: &mut Previous,
     kept: &mut Kept,
     target: &mut [u16],
+    trace: Option<&mut mode7::Mode7Line>,
 ) -> Pages {
     let regs = scene.regs;
     if regs.forced_blank() {
+        if let Some(slot) = trace
+            && range.start == 0
+        {
+            slot.active = false;
+        }
         target.fill(0);
         *previous = Previous::default();
         return 0;
@@ -113,6 +119,41 @@ pub fn draw_into(
     } else {
         screens(scene, &shared, range.clone(), &mut main, None, kept)
     };
+    if let Some(slot) = trace {
+        if range.start == 0 {
+            if regs.mode() == 7 && (regs.screens[0] & 1) != 0 {
+                *slot = mode7::Mode7Line {
+                    active: true,
+                    line: scene.line,
+                    mosaic_row: scene.mosaic_row,
+                    mosaic: regs.mosaic,
+                    m7sel: regs.m7sel,
+                    extbg: regs.extbg(),
+                    direct_colour: regs.direct_colour(),
+                    brightness: regs.inidisp & 0x0F,
+                    matrix: regs.matrix,
+                    m7_scroll: regs.m7_scroll,
+                    m7_centre: regs.m7_centre,
+                    cgwsel: regs.cgwsel,
+                    cgadsub: regs.cgadsub,
+                    fixed_colour: regs.fixed_colour,
+                    backdrop: scene.colours[0],
+                    bg1_mask: [0; 4],
+                };
+            } else {
+                slot.active = false;
+            }
+        }
+        if slot.active {
+            let bg1_depth = shared.backgrounds[0][0] & 0xF000;
+            for x in range.clone() {
+                let depth = main[MARGIN + x] & 0xF000;
+                if depth == 0 || depth == bg1_depth {
+                    slot.bg1_mask[x >> 6] |= 1u64 << (x & 63);
+                }
+            }
+        }
+    }
 
     let level = regs.inidisp & 0x0F;
     let clips = regs.cgwsel & 0xC0 != 0;

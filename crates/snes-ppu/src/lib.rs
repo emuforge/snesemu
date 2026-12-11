@@ -125,5 +125,6 @@ mod unchanged;
 mod window;
 
 pub use beam::{Beam, Region};
+pub use mode7::Mode7Line;
 pub use picture::Picture;
 pub use ppu::{Hardware, Ppu};

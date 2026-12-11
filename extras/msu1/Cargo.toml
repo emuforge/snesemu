@@ -1,0 +1,13 @@
+[package]
+name = "snesemu-msu1"
+description = "An extra of snesemu: MSU-1 data streaming and 44.1 kHz stereo PCM audio expansion."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

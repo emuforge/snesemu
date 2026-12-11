@@ -13,12 +13,41 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = ["activity"]
+default = [
+    "activity",
+    "msu1",
+    "hd-mode7",
+    "overscan",
+    "ntsc",
+    "speed",
+    "audio_interp",
+    "autofire",
+]
 # Android's entry point (`android_main`), for this app's own APK. A front end that links several
 # cores into one library has its own, and turns this off (`default-features = false`).
 activity = []
+# MSU-1 expansion data and 44.1 kHz stereo PCM audio streaming (extras/msu1).
+msu1 = ["dep:snesemu-msu1"]
+# HD Mode 7 upscaling and widescreen framing (extras/hd-mode7).
+hd-mode7 = ["dep:snesemu-hd-mode7"]
+# Overscan cropping (forge-extra-overscan).
+overscan = ["dep:forge-extra-overscan"]
+# NTSC / color bleed / hi-res blending video filters (forge-extra-ntsc).
+ntsc = ["dep:forge-extra-ntsc"]
+# Scanline CPU overclock, Super FX clock scaling, and no-sprite-limit extra (forge-extra-speed).
+speed = ["dep:forge-extra-speed"]
+# S-DSP audio interpolation mode selector (Gaussian / Linear / Cubic / None).
+audio_interp = []
+# Deterministic frame-counted rapid-fire (forge-extra-autofire).
+autofire = ["dep:forge-extra-autofire"]
 
 [dependencies]
-forge-app = { git = "https://github.com/emuforge/forge", rev = "529420554e3878df9f7e3786d7948060efa1bc40" }
+forge-app = { git = "https://github.com/emuforge/forge", rev = "c740695865b94e4bfbb72285337f6e15578a476a" }
+forge-extra-overscan = { git = "https://github.com/emuforge/forge", rev = "c740695865b94e4bfbb72285337f6e15578a476a", optional = true }
+forge-extra-ntsc = { git = "https://github.com/emuforge/forge", rev = "c740695865b94e4bfbb72285337f6e15578a476a", optional = true }
+forge-extra-speed = { git = "https://github.com/emuforge/forge", rev = "c740695865b94e4bfbb72285337f6e15578a476a", optional = true }
+forge-extra-autofire = { git = "https://github.com/emuforge/forge", rev = "c740695865b94e4bfbb72285337f6e15578a476a", optional = true }
 snes-nec-gpl.workspace = true
 snesemu-core = { path = "../../crates/snesemu-core" }
+snesemu-msu1 = { path = "../../extras/msu1", optional = true }
+snesemu-hd-mode7 = { path = "../../extras/hd-mode7", optional = true }

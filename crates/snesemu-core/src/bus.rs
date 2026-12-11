@@ -39,7 +39,18 @@ use crate::chip::{Chip, Direct, Left};
 use crate::dma::Dma;
 use crate::input::Pads;
 use crate::math::Math;
+use crate::msu1::Msu1Device;
 use crate::sound::Sound;
+
+/// Cloneable wrapper around an optional boxed [`Msu1Device`].
+#[derive(Debug, Default)]
+pub(crate) struct Msu1Slot(pub(crate) Option<Box<dyn Msu1Device>>);
+
+impl Clone for Msu1Slot {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(|dev| dev.clone_box()))
+    }
+}
 
 /// A time that does not come.
 const NEVER: u64 = u64::MAX;
@@ -264,11 +275,27 @@ pub struct Bus {
     /// HVBJOY's lowest bit.
     pads_busy: bool,
     joypads: [u16; 2],
+    /// Optional MSU-1 expansion device mapped at `$2000-$2007` (not saved).
+    pub(crate) msu1: Msu1Slot,
+    /// Optional extra VBlank scanlines for CPU overclock (`0` = stock hardware, not saved).
+    pub(crate) extra_scanlines: u16,
+    /// Remaining extra VBlank scanlines in the current frame (not saved).
+    pub(crate) extra_vblank_left: u16,
 }
 
 impl Bus {
     /// A console that was just turned on.
     pub(crate) fn new(cartridge: Cartridge, video: Video, fill: u8, chip: Option<Chip>) -> Self {
+        Self::new_with_ram(cartridge, video, Box::new([fill; MAIN_MEMORY]), chip)
+    }
+
+    /// A console that was just turned on with explicit initial 128 KiB main memory.
+    pub(crate) fn new_with_ram(
+        cartridge: Cartridge,
+        video: Video,
+        main: Box<[u8; MAIN_MEMORY]>,
+        chip: Option<Chip>,
+    ) -> Self {
         let region = match video {
             Video::Ntsc => Region::Ntsc,
             Video::Pal => Region::Pal,
@@ -281,7 +308,7 @@ impl Bus {
             event: 0,
             cycles: 0,
             open_bus: 0,
-            main: Box::new([fill; MAIN_MEMORY]),
+            main,
             main_address: 0,
             pages: Box::new([KIND_OPEN | 8; PAGES]),
             chip,
@@ -318,6 +345,9 @@ impl Bus {
             last_pads: None,
             pads_busy: false,
             joypads: [0; 2],
+            msu1: Msu1Slot::default(),
+            extra_scanlines: 0,
+            extra_vblank_left: 0,
         };
         bus.line_end = u64::from(bus.ppu.line_clocks(0));
         bus.chip_left = bus.chip.as_ref().map(Chip::left).unwrap_or_default();
@@ -334,6 +364,10 @@ impl Bus {
         if let Some(chip) = &mut self.chip {
             chip.reset(self.clock);
         }
+        if let Some(msu1) = self.msu1.0.as_mut() {
+            msu1.reset();
+        }
+        self.extra_vblank_left = 0;
         self.sound.reset(self.clock);
         self.ppu.reset();
         self.dma.reset();
@@ -507,6 +541,18 @@ impl Bus {
     fn start_line(&mut self) {
         let start = self.line_end;
         let was_vblank = self.vblank;
+        if self.line.number + 1 >= self.ppu.frame_lines() && self.extra_vblank_left > 0 {
+            self.extra_vblank_left -= 1;
+            let clocks = 1364u64;
+            self.line_end = start + clocks;
+            self.previous = self.line;
+            self.line = Line { number: self.line.number, start, skips_153: false };
+            self.hdma_at = NEVER;
+            let steps = (start + at::REFRESH - self.last_refresh + 4) / 8;
+            self.refresh_at = self.last_refresh + steps * 8;
+            self.find_irq(start);
+            return;
+        }
         let number = match self.line.number + 1 {
             number if number < self.ppu.frame_lines() => number,
             _ => 0,
@@ -523,6 +569,7 @@ impl Bus {
 
         if self.vblank && !was_vblank {
             self.frames += 1;
+            self.extra_vblank_left = self.extra_scanlines;
             self.nmi_at = start + at::NMI;
             self.pads_at = match self.last_pads {
                 None => start + at::FIRST_PADS,
@@ -797,6 +844,9 @@ impl Bus {
         self.sync();
         let open = self.open_bus;
         match address {
+            0x2000..=0x2007 if self.msu1.0.is_some() => {
+                self.msu1.0.as_mut().map_or(open, |msu1| msu1.read((address & 7) as u8))
+            }
             0x2100..=0x21FF => self.read_b(address as u8),
             0x4016 => open & 0xFC | self.pads.read(0),
             // Three bits are always set.
@@ -845,6 +895,11 @@ impl Bus {
     fn write_register(&mut self, address: u16, value: u8) {
         self.sync();
         match address {
+            0x2000..=0x2007 if self.msu1.0.is_some() => {
+                if let Some(msu1) = self.msu1.0.as_mut() {
+                    msu1.write((address & 7) as u8, value);
+                }
+            }
             0x2100..=0x21FF => self.write_b(address as u8, value),
             0x4016 => self.pads.write_strobe(value & 1 != 0),
             0x4200 => self.write_enabled(value),
@@ -980,7 +1035,7 @@ impl Bus {
         (self.line.number, self.pads_busy)
     }
 
-    #[cfg(test)]
+    /// Mutable access to main memory.
     pub(crate) fn main_memory_mut(&mut self) -> &mut [u8] {
         &mut *self.main
     }

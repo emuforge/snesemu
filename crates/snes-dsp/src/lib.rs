@@ -129,6 +129,7 @@ mod tests;
 
 pub use access::{Access, EchoBytes, Pages};
 pub use dsp::{Dsp, RAM_SIZE, STEPS};
+pub use gauss::Interpolation;
 
 /// What a modulated pitch is, for the sample of the voice before (15 bits). A factor is
 /// from 0 to nearly 2, so the result is from 0 to $7FEE.

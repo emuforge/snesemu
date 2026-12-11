@@ -9,6 +9,57 @@ use crate::memory::VramWords;
 use crate::registers::Registers;
 use crate::scene::{MARGIN, Pixels, Scene, Shared};
 
+/// Per-scanline Mode 7 register and occlusion snapshot captured on demand for optional
+/// HD Mode 7 and widescreen extras. Never populated when capture is disabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mode7Line {
+    /// Whether Mode 7 BG1 is active on this scanline (not forced blank, mode 7, BG1 on main).
+    pub active: bool,
+    /// 1-based SNES scanline number (`1..=239`).
+    pub line: u16,
+    /// Active vertical mosaic row offset.
+    pub mosaic_row: u16,
+    /// Raw `MOSAIC` (`$2106`) register.
+    pub mosaic: u8,
+    /// Raw `M7SEL` (`$211A`) register.
+    pub m7sel: u8,
+    /// Whether EXTBG (`SETINI` bit 6) is enabled on this scanline.
+    pub extbg: bool,
+    /// Whether direct color mode is enabled on BG1.
+    pub direct_colour: bool,
+    /// `INIDISP` master brightness (`0..=15`).
+    pub brightness: u8,
+    /// `M7A`, `M7B`, `M7C`, `M7D` affine matrix registers.
+    pub matrix: [i16; 4],
+    /// `M7HOFS`, `M7VOFS` scroll registers.
+    pub m7_scroll: [i16; 2],
+    /// `M7X`, `M7Y` center registers.
+    pub m7_centre: [i16; 2],
+    /// `CGWSEL` (`$2130`) color math control register.
+    pub cgwsel: u8,
+    /// `CGADSUB` (`$2131`) color math enable register.
+    pub cgadsub: u8,
+    /// Fixed color (`COLDATA`, 15-bit RGB555).
+    pub fixed_colour: u16,
+    /// Scanline backdrop color (`CGRAM[0]`, 15-bit RGB555).
+    pub backdrop: u16,
+    /// 256-bit mask of columns where Mode 7 BG1 (or backdrop behind transparent Mode 7) was
+    /// NOT occluded by a foreground sprite or EXTBG pixel.
+    pub bg1_mask: [u64; 4],
+}
+
+impl Mode7Line {
+    /// Returns `true` if SNES column `x` (`0..256`) was visible Mode 7 BG1 or backdrop.
+    #[inline]
+    #[must_use]
+    pub const fn bg1_visible(&self, x: usize) -> bool {
+        if x >= 256 {
+            return false;
+        }
+        (self.bg1_mask[x >> 6] >> (x & 63)) & 1 != 0
+    }
+}
+
 /// The scroll minus the centre, with 10 bits and a sign. The bits between them are lost.
 fn origin(regs: &Registers) -> [i32; 2] {
     [0, 1].map(|axis| {

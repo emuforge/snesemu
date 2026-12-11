@@ -49,14 +49,30 @@ impl Console {
     /// that the core has.
     ///
     /// # Errors
-    /// The file is no game, or it needs a chip that is not there.
+    /// The file is no game, or it needs a chip that is not there yet.
     pub fn load_with(file: &[u8], settings: &Settings, chips: NecChips) -> Result<Self, Error> {
+        Self::load_with_ram(file, settings, chips, None)
+    }
+
+    /// As [`Console::load_with`], with an optional custom 128 KiB initial main memory image.
+    ///
+    /// # Errors
+    /// The file is no game, or it needs a chip that is not there yet.
+    pub fn load_with_ram(
+        file: &[u8],
+        settings: &Settings,
+        chips: NecChips,
+        initial_ram: Option<Box<[u8; 0x2_0000]>>,
+    ) -> Result<Self, Error> {
         let cartridge = Cartridge::load(file)?;
         let video = settings.video.unwrap_or(cartridge.video());
         let (map, size) = (cartridge.map(), cartridge.rom_size());
         let chip =
             cartridge.chip().map(|kind| Chip::new(kind, video, map, size, settings.time, chips));
-        let bus = Bus::new(cartridge, video, settings.memory, chip.transpose()?);
+        let bus = match initial_ram {
+            Some(ram) => Bus::new_with_ram(cartridge, video, ram, chip.transpose()?),
+            None => Bus::new(cartridge, video, settings.memory, chip.transpose()?),
+        };
         let (cpu, waits) = (Cpu::new(), Waits::new());
         let mut console = Self { cpu, bus, waits, video, time: settings.time, kept: None };
         console.keep();
@@ -79,6 +95,9 @@ impl Console {
         let frame = self.bus.frames;
         self.waits.run(&mut self.cpu, &mut self.bus, frame);
         self.bus.catch_up();
+        if let Some(msu1) = self.bus.msu1.0.as_mut() {
+            msu1.mix_audio(self.bus.sound.samples_mut(), Self::SOUND_RATE);
+        }
         self.keep();
     }
 
@@ -287,6 +306,64 @@ impl Console {
     #[must_use]
     pub fn main_memory(&self) -> &[u8] {
         self.bus.main_memory()
+    }
+
+    /// Mutable access to the 128 KiB main work RAM.
+    pub fn main_memory_mut(&mut self) -> &mut [u8] {
+        self.bus.main_memory_mut()
+    }
+
+    /// Attaches or removes an optional MSU-1 expansion device (`$2000-$2007`).
+    pub fn set_msu1(&mut self, device: Option<Box<dyn crate::msu1::Msu1Device>>) {
+        self.bus.msu1.0 = device;
+    }
+
+    /// Sets extra VBlank scanlines inserted per frame for CPU overclocking (`0` = stock hardware).
+    pub fn set_extra_scanlines(&mut self, lines: u16) {
+        self.bus.extra_scanlines = lines;
+        if lines == 0 {
+            self.bus.extra_vblank_left = 0;
+        }
+    }
+
+    /// Sets the Super FX clock speed multiplier in percent (`100` = stock hardware).
+    pub fn set_superfx_speed(&mut self, percent: u32) {
+        if let Some(chip) = &mut self.bus.chip {
+            chip.set_superfx_speed(percent);
+        }
+    }
+
+    /// Enables or disables rendering sprites beyond the 32-object / 34-tile per-scanline limit.
+    pub fn set_no_sprite_limit(&mut self, on: bool) {
+        self.bus.ppu.set_no_sprite_limit(on);
+    }
+
+    /// Enables or disables per-scanline Mode 7 trace capture for optional HD/widescreen extras.
+    pub fn set_mode7_trace(&mut self, on: bool) {
+        self.bus.ppu.set_mode7_trace(on);
+    }
+
+    /// Per-scanline Mode 7 trace for the most recent frame, if capture is enabled.
+    #[must_use]
+    pub fn mode7_trace(&self) -> Option<&[snes_ppu::Mode7Line]> {
+        self.bus.ppu.mode7_trace()
+    }
+
+    /// Read-only view of the 32K 16-bit words of PPU VRAM.
+    #[must_use]
+    pub fn vram_words(&self) -> &[u16; 0x8000] {
+        self.bus.ppu.vram_words()
+    }
+
+    /// Read-only view of the 256 15-bit RGB555 colors in PPU CGRAM.
+    #[must_use]
+    pub fn cgram_colours(&self) -> &[u16; 256] {
+        self.bus.ppu.cgram_colours()
+    }
+
+    /// Sets the S-DSP voice sample interpolation mode (defaults to hardware Gaussian).
+    pub fn set_audio_interpolation(&mut self, mode: snes_dsp::Interpolation) {
+        self.bus.sound.set_interpolation(mode);
     }
 
     /// The ports between both sides, for tests and tools.

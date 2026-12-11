@@ -84,6 +84,7 @@ impl Stateful for Gsu {
                 filled,
                 filling,
                 cache,
+                speed_percent: _,
             } = self;
             clock.state(io);
             running.state(io);

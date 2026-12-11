@@ -17,5 +17,13 @@ name = "snesemu_wasm"
 crate-type = ["cdylib"]
 
 [dependencies]
-snesemu = { path = "../snesemu", default-features = false }
-forge-wasm = { git = "https://github.com/emuforge/forge", rev = "529420554e3878df9f7e3786d7948060efa1bc40" }
+snesemu = { path = "../snesemu", default-features = false, features = [
+    "msu1",
+    "hd-mode7",
+    "overscan",
+    "ntsc",
+    "speed",
+    "audio_interp",
+    "autofire",
+] }
+forge-wasm = { git = "https://github.com/emuforge/forge", rev = "c740695865b94e4bfbb72285337f6e15578a476a" }

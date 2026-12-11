@@ -184,6 +184,8 @@ pub struct Gsu {
     /// The address of that line.
     filling: u16,
     cache: [u8; 0x200],
+    /// Optional clock speed multiplier in percent (`100` = stock hardware). Not saved.
+    speed_percent: u32,
 }
 
 impl Gsu {
@@ -229,12 +231,18 @@ impl Gsu {
             filled: 0,
             filling: 0,
             cache: [0; 0x200],
+            speed_percent: 100,
         }
+    }
+
+    /// Sets the Super FX clock speed multiplier in percent (`100` = stock hardware, `100..=400`).
+    pub fn set_speed_percent(&mut self, percent: u32) {
+        self.speed_percent = percent.clamp(100, 400);
     }
 
     /// Resets it at a time. **A guess:** all of its state is as at power-on.
     pub fn reset(&mut self, clock: u64) {
-        *self = Self { clock, ..Self::new(self.model) };
+        *self = Self { clock, speed_percent: self.speed_percent, ..Self::new(self.model) };
     }
 
     /// Runs it up to a time ([how exactly](crate#time)). A time that is already past
@@ -312,6 +320,16 @@ impl Gsu {
     }
 
     const fn pace(&self) -> Pace {
-        Pace::new(self.clsr & 1 != 0)
+        let base = Pace::new(self.clsr & 1 != 0);
+        if self.speed_percent <= 100 {
+            return base;
+        }
+        let scale = self.speed_percent as u64;
+        let cycle = (base.cycle * 100) / scale;
+        let access = (base.access * 100) / scale;
+        Pace {
+            cycle: if cycle == 0 { 1 } else { cycle },
+            access: if access == 0 { 1 } else { access },
+        }
     }
 }

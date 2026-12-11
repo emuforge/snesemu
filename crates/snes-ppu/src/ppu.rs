@@ -220,6 +220,11 @@ pub struct Ppu {
     draws: bool,
     /// Whether the next one has.
     draws_next: bool,
+    /// Optional extra: lifts the 32-object / 34-tile per-scanline sprite cap when true. Not saved.
+    no_sprite_limit: bool,
+    /// Optional per-scanline Mode 7 trace buffer for HD Mode 7 / widescreen extras.
+    /// `None` when disabled (zero memory and zero per-scanline overhead). Not saved.
+    mode7_trace: Option<Box<[mode7::Mode7Line; 239]>>,
 }
 
 impl PartialEq for Ppu {
@@ -334,6 +339,8 @@ impl Ppu {
             exact: false,
             draws: true,
             draws_next: true,
+            no_sprite_limit: false,
+            mode7_trace: None,
         };
         ppu.begin_line();
         ppu
@@ -355,6 +362,47 @@ impl Ppu {
         hardware.oam_reload = None;
         self.draws = self.draws_next;
         self.begin_line();
+    }
+
+    /// Enables or disables rendering sprites beyond the 32-object / 34-tile per-scanline limit.
+    pub fn set_no_sprite_limit(&mut self, on: bool) {
+        if self.no_sprite_limit != on {
+            self.no_sprite_limit = on;
+            self.unchanged.forget_from(1);
+        }
+    }
+
+    /// Enables or disables per-scanline Mode 7 trace capture for optional HD/widescreen extras.
+    /// Zero memory and zero overhead when disabled.
+    pub fn set_mode7_trace(&mut self, on: bool) {
+        match (on, self.mode7_trace.is_some()) {
+            (true, false) => {
+                self.mode7_trace = Some(Box::new([mode7::Mode7Line::default(); 239]));
+                self.unchanged.forget_from(1);
+            }
+            (false, true) => {
+                self.mode7_trace = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Per-scanline Mode 7 trace for the most recent frame, if capture is enabled.
+    #[must_use]
+    pub fn mode7_trace(&self) -> Option<&[mode7::Mode7Line]> {
+        self.mode7_trace.as_deref().map(|t| t.as_slice())
+    }
+
+    /// Read-only view of the 32K 16-bit words of PPU VRAM.
+    #[must_use]
+    pub fn vram_words(&self) -> &[u16; VRAM_WORDS] {
+        &self.hardware.vram.words
+    }
+
+    /// Read-only view of the 256 15-bit RGB555 colors in CGRAM.
+    #[must_use]
+    pub fn cgram_colours(&self) -> &[u16; 256] {
+        &self.hardware.cgram.colours
     }
 
     /// Whether frames have a picture, from the next one on. Without one, nothing is drawn,
@@ -549,7 +597,18 @@ impl Ppu {
             }
             if shown {
                 let Hardware { search, oam, regs, vram, field, .. } = hardware;
-                self.canvas.objects.draw(search, line, *field, oam, regs, &vram.words);
+                if self.no_sprite_limit {
+                    self.canvas.objects.draw_unlimited(
+                        search,
+                        line,
+                        *field,
+                        oam,
+                        regs,
+                        &vram.words,
+                    );
+                } else {
+                    self.canvas.objects.draw(search, line, *field, oam, regs, &vram.words);
+                }
             } else {
                 self.canvas.objects.clear();
             }
@@ -615,8 +674,9 @@ impl Ppu {
             || !self.unchanged.is_same(&scene)
         {
             let hires = draw::is_hires(regs);
+            let trace = self.mode7_trace.as_deref_mut().and_then(|t| t.get_mut(usize::from(row)));
             let pages = if let Some(target) = buffer.target_mut(row, *field, *drawn..end, hires) {
-                draw::draw_into(&scene, *drawn..end, previous, &mut self.kept, target)
+                draw::draw_into(&scene, *drawn..end, previous, &mut self.kept, target, trace)
             } else {
                 let mut scratch = [0u16; WIDTH];
                 let pages = draw::draw_into(
@@ -625,6 +685,7 @@ impl Ppu {
                     previous,
                     &mut self.kept,
                     &mut scratch[..end - *drawn],
+                    trace,
                 );
                 buffer.put(row, *field, *drawn..end, &scratch, hires);
                 pages

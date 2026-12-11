@@ -321,11 +321,21 @@ impl Sound {
         self.cpu.reset(at);
     }
 
+    /// Sets the S-DSP voice sample interpolation mode (defaults to hardware Gaussian).
+    pub fn set_interpolation(&mut self, mode: snes_dsp::Interpolation) {
+        self.rest.dsp.set_interpolation(mode);
+    }
+
     /// What was made since [`Sound::clear_samples`], left and right in turn. It is all there after
     /// [`Sound::catch_up`].
     #[must_use]
     pub fn samples(&self) -> &[i16] {
         &self.rest.samples
+    }
+
+    /// Mutable access to the current frame's interleaved L/R audio buffer (for expansion audio mixing).
+    pub fn samples_mut(&mut self) -> &mut [i16] {
+        &mut self.rest.samples
     }
 
     /// Forgets these. If nobody does for longer than a frame, later ones are left out.

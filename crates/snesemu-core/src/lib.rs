@@ -15,8 +15,10 @@ mod console;
 mod dma;
 pub mod input;
 mod math;
+pub mod msu1;
 pub mod nec;
 pub mod sound;
 
 pub use console::{Console, Settings};
-pub use snes_ppu::Picture;
+pub use snes_dsp::Interpolation;
+pub use snes_ppu::{Mode7Line, Picture};

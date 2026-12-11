@@ -422,4 +422,49 @@ impl ObjectLine {
             tiles::put::<true>(places, pixels, shared);
         });
     }
+
+    /// Draws all matching objects on `line` without the 32-object / 34-tile hardware limits,
+    /// while still updating `search.time_over` identically to stock hardware.
+    #[cold]
+    pub fn draw_unlimited(
+        &mut self,
+        search: &mut Search,
+        line: u16,
+        field: u16,
+        oam: &Oam,
+        regs: &Registers,
+        vram: &VramWords,
+    ) {
+        search.fetch_tiles(oam, regs, |_, _, _| {});
+        self.clear();
+        if regs.forced_blank() {
+            return;
+        }
+        let prev_line = line - 1;
+        // Draw from lowest priority to highest so the first object wins on overlap.
+        for index in (0..ALL).rev() {
+            let number = search.object(index);
+            let object = Object::read(number, oam, regs);
+            if !object.counts() || object.down(prev_line) >= object.lines {
+                continue;
+            }
+            let row = object.row(prev_line, field, regs);
+            let flip = object.attributes & 0x40 != 0;
+            let shared = object.palette() | (object.priority() << 8);
+            for (column, left) in (0u16..).zip(object.lefts()) {
+                if !object.fetches(left) || left <= -8 {
+                    continue;
+                }
+                let col = if flip { object.width / 8 - 1 - column } else { column };
+                let pixels = tiles::row::<2>(vram, object.address(col, row, regs), flip);
+                if pixels == 0 {
+                    continue;
+                }
+                self.any = true;
+                let at = usize::from((left + MARGIN as i16).cast_unsigned());
+                let places = (&mut self.pixels[at..at + 8]).try_into().expect("8 pixels");
+                tiles::put::<true>(places, pixels, shared);
+            }
+        }
+    }
 }

@@ -102,6 +102,7 @@ impl Stateful for Dsp {
                 echo_enabled,
                 directory,
                 sound,
+                interpolation: _,
             } = self;
             registers.state(io);
             step.state(io);

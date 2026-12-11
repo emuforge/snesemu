@@ -57,6 +57,52 @@ static WEIGHTS: [[i16; 4]; 256] = {
     packed
 };
 
+/// Sample interpolation mode for S-DSP BRR voices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Interpolation {
+    /// Hardware 4-point Gaussian interpolation (default).
+    #[default]
+    Gaussian,
+    /// 2-point linear interpolation between adjacent decoded samples.
+    Linear,
+    /// 4-point Catmull-Rom cubic interpolation for sharper high frequencies.
+    Cubic,
+    /// Nearest-neighbor sample hold (no interpolation).
+    None,
+}
+
+/// Interpolates a 15-bit voice sample using `mode`.
+///
+/// For [`Interpolation::Gaussian`], calls the exact hardware [`interpolate`] path.
+#[inline(always)]
+pub(crate) fn interpolate_with(mode: Interpolation, samples: [i16; 4], fraction: usize) -> i32 {
+    match mode {
+        Interpolation::Gaussian => interpolate(samples, fraction),
+        Interpolation::Linear => {
+            let a = i32::from(samples[1]);
+            let b = i32::from(samples[2]);
+            let f = (fraction & 0xFF) as i32;
+            (a + (((b - a) * f) >> 8)).clamp(-0x4000, 0x3FFF)
+        }
+        Interpolation::Cubic => {
+            let y0 = i32::from(samples[0]);
+            let y1 = i32::from(samples[1]);
+            let y2 = i32::from(samples[2]);
+            let y3 = i32::from(samples[3]);
+            let t = (fraction & 0xFF) as i64;
+            let t2 = (t * t) >> 8;
+            let t3 = (t2 * t) >> 8;
+            let a0 = i64::from(-y0 + 3 * y1 - 3 * y2 + y3);
+            let a1 = i64::from(2 * y0 - 5 * y1 + 4 * y2 - y3);
+            let a2 = i64::from(-y0 + y2);
+            let a3 = i64::from(2 * y1);
+            let out = ((a0 * t3 + a1 * t2 + a2 * t) >> 9) + (a3 >> 1);
+            (out as i32).clamp(-0x4000, 0x3FFF)
+        }
+        Interpolation::None => i32::from(samples[1]),
+    }
+}
+
 /// Makes one 15-bit sample from four, with the oldest first. `fraction` is how far it is from
 /// the second to the third, in 1/256.
 ///

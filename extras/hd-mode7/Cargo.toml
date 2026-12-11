@@ -1,0 +1,16 @@
+[package]
+name = "snesemu-hd-mode7"
+description = "An extra of snesemu: HD Mode 7 upscaling and widescreen framing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+snes-ppu = { path = "../../crates/snes-ppu" }
+
+[lints]
+workspace = true

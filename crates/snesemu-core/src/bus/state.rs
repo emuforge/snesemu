@@ -94,6 +94,9 @@ impl Bus {
             last_pads,
             pads_busy,
             joypads,
+            msu1: _,
+            extra_scanlines: _,
+            extra_vblank_left: _,
         } = self;
         clock.state(io);
         cycles.state(io);
