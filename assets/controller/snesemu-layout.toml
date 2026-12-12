@@ -1,0 +1,123 @@
+version = 1
+emulator = "snesemu"
+viewbox = [400, 260]
+
+[[control]]
+id = "up"
+label = "Up"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.2650
+y = 0.4385
+r = 0.0325
+analog = false
+
+[[control]]
+id = "down"
+label = "Down"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.2650
+y = 0.6077
+r = 0.0325
+analog = false
+
+[[control]]
+id = "left"
+label = "Left"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.2100
+y = 0.5231
+r = 0.0325
+analog = false
+
+[[control]]
+id = "right"
+label = "Right"
+group = "dpad"
+shape = "dpad_arm"
+x = 0.3200
+y = 0.5231
+r = 0.0325
+analog = false
+
+[[control]]
+id = "l"
+label = "L"
+group = "shoulder"
+shape = "pill"
+x = 0.2600
+y = 0.2385
+r = 0.0550
+analog = false
+
+[[control]]
+id = "r"
+label = "R"
+group = "shoulder"
+shape = "pill"
+x = 0.7400
+y = 0.2385
+r = 0.0550
+analog = false
+
+[[control]]
+id = "select"
+label = "Select"
+group = "center"
+shape = "pill"
+x = 0.4375
+y = 0.5538
+r = 0.0350
+analog = false
+
+[[control]]
+id = "start"
+label = "Start"
+group = "center"
+shape = "pill"
+x = 0.5425
+y = 0.5538
+r = 0.0350
+analog = false
+
+[[control]]
+id = "y"
+label = "Y"
+group = "face"
+shape = "circle"
+x = 0.6700
+y = 0.5231
+r = 0.0350
+analog = false
+
+[[control]]
+id = "x"
+label = "X"
+group = "face"
+shape = "circle"
+x = 0.7350
+y = 0.4231
+r = 0.0350
+analog = false
+
+[[control]]
+id = "b"
+label = "B"
+group = "face"
+shape = "circle"
+x = 0.7350
+y = 0.6231
+r = 0.0350
+analog = false
+
+[[control]]
+id = "a"
+label = "A"
+group = "face"
+shape = "circle"
+x = 0.8000
+y = 0.5231
+r = 0.0350
+analog = false
