@@ -1,51 +1,55 @@
 # Features
 
-snesemu has the
-[base](https://github.com/emuforge/harness/blob/main/guides/commandments.md#the-base)
-that every emuforge core has, and emulates the Super Nintendo Entertainment System's hardware. **State** is
-*done*, *planned*, *to be surveyed*, or *not for this console* with the reason.
+snesemu implements the
+[emuforge base](https://github.com/emuforge/harness/blob/main/guides/commandments.md#the-base)
+and emulates the Super Nintendo Entertainment System hardware. **State** is *done*, *started*,
+*planned*, *to be surveyed*, or *not for this console*.
 
 ## The base
 
 | Feature | State |
 |---|---|
-| One binary with standard wrapping: standalone, `--core`, C API and libretro | started: libretro, from forge, as a second library beside the program ([using it](using.md#in-a-libretro-front-end)), and `--core` and `--control`, from forge |
-| A game from its file on the command line, and the base's options | started: in the app, from forge |
-| The menu overlay, from forge: pause, savestates, controls, settings, reset and quit | started: in the app |
-| Window and fullscreen, aspect ratio, VSync, frame rate on screen, screenshots | started: in the app, from forge |
-| Sound and volume | started: in the app, and not listened to |
-| Gamepads on every port, plugged in at any time, and the keyboard | started: in the app, from forge |
-| Standard button mapping, with every control able to be mapped again | started: in the app, from forge |
-| The console's own saves | started: the core has them, with the clock of a cartridge that has one. In the app, a save and that clock were still there after a restart |
-| Ten savestate slots for each game, with pictures, and starting from a state | started: the core has savestates, with tests. In the app, one was saved, loaded, and loaded again after a restart. Not all slots were tried |
-| Settings kept between runs, and changed while a game runs | started: in the app. The region waits for a reset, as it is which console it is |
-| Rewind and fast forward, from forge | started: fast forward, in the app |
-| What the base has for some consoles (3D picture options, widescreen, rumble, disc speed, CPU choice, host performance) | to be surveyed |
+| Standard wrapping: standalone, `--core`, `--control`, `forge-c` v0.2 C API, libretro, and WebAssembly | started: standalone, `--core`, and `--control` in `apps/snesemu`; dual-exported libretro + `forge-c` v0.2 in `apps/snesemu-libretro` ([Using snesemu](using.md#libretro-and-forge-c-front-ends)); zero-import browser core in `apps/snesemu-wasm` |
+| Game loading from command line, file picker, and ZIP archives | done (via `forge-app` and `forge-wasm`) |
+| Menu overlay: pause, savestates, controls, settings, reset, and quit | done (via `forge-app`) |
+| Window and fullscreen, aspect ratio (`1:1` / `8:7`), VSync, FPS counter, screenshots | done (via `forge-app`) |
+| Sound and volume | started: 32 kHz stereo output via `forge-app`, not yet audio-verified by human listening |
+| Gamepads on every port, hotplug, and keyboard | done (via `forge-app` / `gilrs`) |
+| Standard button mapping with full remapping | done (via `forge-app`, plus embedded SNES controller SVG/layout assets in `forge-c`) |
+| Battery-backed SRAM saves and cartridge real-time clocks | done: SRAM plus S-RTC and RTC-4513 elapsed-time persistence |
+| Ten savestate slots with thumbnails and `--state` boot | done: versioned `forge-state` sections across console and all coprocessors ([Savestates](savestates.md)) |
+| Persistent settings applied live or on reset | done (see [Settings](using.md#settings)) |
+| Fast forward and rewind | started: fast forward (`Tab`) works in standalone; interactive rewind buffer in `forge-app` is planned |
 
 ## The console's hardware
 
 | Hardware | State |
 |---|---|
-| The usual file formats, with and without added headers | planned |
-| NTSC and PAL | done |
-| LoROM, HiROM and ExHiROM, with battery RAM | done. Where boards have the RAM is a guess |
-| LoROM with 3 MB and a slot for a data pack | done, but the slot is always empty |
-| ExLoROM | planned. The documents have no map for it |
-| SA-1, Super FX, Cx4, S-DD1, SPC7110, OBC1 | there. `status.md` has what is a guess, and what was seen |
-| DSP-1 | started: eight commands. Those for the ground in mode 7 are missing, and there is no description of them |
-| DSP-2 to DSP-4 | started: in the app and the lab, with [StackBlender's chips](../ATTRIBUTION.md#the-chips-in-the-apps) |
-| ST010 | started: the same, with its battery |
-| ST011 and ST018 | to be surveyed: each runs a whole program for shogi, of which there is no description |
-| Clocks: S-RTC, and the RTC-4513 beside the SPC7110 | there. They go on while the console is off |
+| `.sfc` and `.smc` ROMs, with or without 512-byte copier headers, and `.zip` | done |
+| NTSC and PAL consoles (auto-detected or selected) | done |
+| LoROM, HiROM, and ExHiROM with battery RAM | done (ambiguous board RAM placement uses documented heuristics) |
+| 3 MiB LoROM with data-pack slot | started: ROM map works; data-pack slot always reads empty |
+| ExLoROM | planned |
+| SA-1, Super FX (GSU-1 / GSU-2), Cx4, S-DD1, SPC7110, OBC1 | done (known timing/heuristic caveats listed in [Status](status.md)) |
+| DSP-1 | started: partial standalone implementation in `crates/snes-dsp1`; full support in apps/libretro/Wasm/lab via `snes-nec-gpl` |
+| DSP-2, DSP-3, DSP-4, ST010 | done in apps, libretro, Wasm, and lab via [snes-nec-gpl](../ATTRIBUTION.md#the-chips-in-the-apps) |
+| ST011 and ST018 | not planned (undocumented proprietary shogi engine firmware) |
+| Real-time clocks: S-RTC and SPC7110 RTC-4513 | done (advance across power-off) |
 | Super Game Boy, Satellaview, Sufami Turbo | to be surveyed |
-| Pad | done |
-| Multitap, mouse, Super Scope, Justifier | planned |
-| Other devices | to be surveyed |
+| Standard SNES pads (2 ports) | done |
+| Multitap, SNES Mouse, Super Scope, Justifier | planned (port selector exposed in app Controls menu; core protocols not yet implemented) |
 
 ## Extras
 
-Everything else is an
-[extra](https://github.com/emuforge/harness/blob/main/guides/commandments.md#extras):
-an optional crate that plugs in. The plug points that snesemu has are named here.
-There are none yet. Playing back movies to test
-the core is the lab's work.
+Optional crates that plug into `apps/snesemu` while leaving `crates/snesemu-core` pure. All extras
+are compiled in by default and **default to off** so stock hardware behavior is always the baseline:
+
+| Extra | Crate / Feature | What it does |
+|---|---|---|
+| MSU-1 | `extras/msu1` (`msu1`) | Registers at `$2000-$2007` for companion `.msu` data streaming and 44.1 kHz stereo `.pcm` audio mixing |
+| HD Mode 7 and Widescreen | `extras/hd-mode7` (`hd-mode7`) | Per-scanline Mode 7 trace upscaling (`2x`, `4x`) and optional `16:9` widescreen framing |
+| Overscan crop | `forge-extra-overscan` (`overscan`) | Live overscan cropping (`8 px`, `12 px`, `16 px`) |
+| Video filters and hi-res blending | `forge-extra-ntsc` (`ntsc`) | Color Bleed (Dither Blend), Composite, S-Video, and RGB filters plus 512 px hi-res Merge/Blur blending |
+| Speed and sprite-limit extras | `forge-extra-speed` (`speed`) | Extra-VBlank CPU overclock (keeping SPC700 pitch/tempo at 100%), Super FX clock scaling (`125%` to `400%`), and 32-sprite/34-tile limit removal |
+| Audio interpolation | `audio_interp` | Selectable S-DSP interpolation: Gaussian (Hardware), Linear, Cubic, or None |
+| Deterministic autofire | `forge-extra-autofire` (`autofire`) | Frame-counted rapid-fire (`Slow`, `Medium`, `Fast`) on B/A/Y/X |

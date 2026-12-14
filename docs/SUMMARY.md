@@ -2,26 +2,31 @@
 
 [snesemu](README.md)
 
+# Using and building
+
+- [Using snesemu](using.md)
 - [Status](status.md)
 - [Features](features.md)
-- [Using it](using.md)
-- [How it was made](how-it-was-made.md)
 - [Development](development.md)
+- [Releasing](releasing.md)
+- [Releases](releases.md)
 
 # Design
 
 - [Architecture](architecture.md)
 - [Performance](performance.md)
+- [Savestates](savestates.md)
+- [How it was made](how-it-was-made.md)
 
 # Hardware and formats
 
 - [The hardware](hw/README.md)
-- [The main processor](hw/cpu.md)
-- [DMA and HDMA](hw/dma.md)
-- [The picture](hw/picture.md)
-- [Sound](hw/sound.md)
-- [Cartridges](hw/cartridges.md)
-- [Controllers](hw/controllers.md)
+  - [The main processor](hw/cpu.md)
+  - [DMA and HDMA](hw/dma.md)
+  - [The picture](hw/picture.md)
+  - [Sound](hw/sound.md)
+  - [Cartridges](hw/cartridges.md)
+  - [Controllers](hw/controllers.md)
 
 # Chips in cartridges
 

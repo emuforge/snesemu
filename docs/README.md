@@ -1,25 +1,48 @@
 # snesemu
 
-A Super Nintendo Entertainment System emulator core in Rust, part of [emuforge](https://emuforge.org). These
-pages are for people who build it and work on it, and for those who want to know how the console works.
+snesemu is a Super Nintendo Entertainment System (SNES / Super Famicom) emulator core written in
+pure Rust, part of [emuforge](https://emuforge.org).
 
-**About snesemu**
+These pages are built from the `docs/` folder of
+[the repository](https://github.com/emuforge/snesemu) at `main`. Per-game test results live in the
+[compatibility database](https://emuforge.org/emulators/snesemu/compatibility/), never in these
+pages.
 
-- [Status](status.md): what works today
-- [Features](features.md): the base and the console's hardware, and what is there
-- [How it was made](how-it-was-made.md): how agents and a person wrote it from public documents, tests and
-  what games do, and what that can show
-- [Development](development.md): how to build, check and test it
+## Using and building
 
-**How it works**
+- **[Using snesemu](using.md)**: running games, controls, menu settings, extras, data directory,
+  platform notes, and libretro / `forge-c` usage.
+- **[Status](status.md)**: implemented console hardware, cartridge coprocessors, apps and front
+  ends, commandments remaining, and known gaps and guesses.
+- **[Features](features.md)**: emuforge base features, SNES hardware coverage, and optional extras.
+- **[Development](development.md)**: building, `tools/check.sh`, SingleStepTests, `snesemu-dev`,
+  `snesemu-lab`, and Android/Wasm builds.
+- **[Releasing](releasing.md)**: CI workflows, published artifacts for each platform, build
+  attestation, and local release builds.
+- **[Releases](releases.md)**: versioned release notes and milestone summaries.
 
-- [Architecture](architecture.md): its parts, their clocks, how a cycle and a frame go, how the parts talk to
-  each other, and what runs late
-- [The hardware](hw/README.md): a page for each part of the console, and for each chip in a cartridge
-  - [The main processor](hw/cpu.md), and [DMA and HDMA](hw/dma.md)
-  - [The picture](hw/picture.md)
-  - [Sound](hw/sound.md), with the boot program
-  - [Cartridges](hw/cartridges.md), and [controllers](hw/controllers.md)
-  - [The Cx4](hw/cx4.md), the [Super FX](hw/super-fx.md), the [SA-1](hw/sa-1.md), the [DSP-1](hw/dsp-1.md), the
-    [S-DD1](hw/s-dd1.md), the [SPC7110](hw/spc7110.md) with its clock, and the [OBC1 and the
-    S-RTC](hw/obc1-and-s-rtc.md)
+## Design
+
+- **[Architecture](architecture.md)**: crates, clocks, cycle and frame ordering, subsystem
+  interactions, lazy catch-up, and state design.
+- **[Performance](performance.md)**: hot-path optimizations across CPU, PPU, SPC700/S-DSP, and
+  coprocessors, bit-identical equivalence checks, and benchmark methodology.
+- **[Savestates](savestates.md)**: `forge-state` file wrapper, ordered section table, coprocessor
+  sections, validation rules, and versioning.
+- **[How it was made](how-it-was-made.md)**: owner decisions, agent work, build order, hardware
+  verification, and caveats.
+
+## Hardware and formats
+
+- **[The hardware](hw/README.md)**: system overview linking the
+  [65C816 CPU](hw/cpu.md), [DMA and HDMA](hw/dma.md), [PPU](hw/picture.md),
+  [SPC700 and S-DSP](hw/sound.md), [cartridges](hw/cartridges.md), [controllers](hw/controllers.md),
+  and cartridge coprocessors ([Cx4](hw/cx4.md), [Super FX](hw/super-fx.md), [SA-1](hw/sa-1.md),
+  [DSP-1](hw/dsp-1.md), [S-DD1](hw/s-dd1.md), [SPC7110](hw/spc7110.md), and
+  [OBC1 and S-RTC](hw/obc1-and-s-rtc.md)).
+
+snesemu's own code is licensed under MPL-2.0. The standalone app, libretro/`forge-c` library, Wasm
+core, and lab link [snes-nec-gpl](https://github.com/emuforge/snes-nec-gpl) (GPL-3.0-or-later) for
+the DSP-1 through DSP-4 and ST010 coprocessors, making published packages GPL-3.0-or-later as a
+whole. Full credits are in [Attribution](../ATTRIBUTION.md). No game or proprietary ROM data is
+included.

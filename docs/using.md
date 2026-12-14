@@ -1,46 +1,163 @@
 # Using snesemu
 
+How to run games, configure controls and settings, manage savestates, and use snesemu across
+supported platforms and front ends.
+
 ## Starting a game
 
-Builds for Linux (x86-64), macOS (universal, macOS 12 or later), Android (arm64) and WebAssembly
-are on the [releases page](https://github.com/emuforge/snesemu/releases), one for each
-commit. On Linux, a download has to be made executable first:
+snesemu opens Super Nintendo / Super Famicom ROM images in `.sfc` or `.smc` format (with or without
+512-byte copier headers), either directly or inside a `.zip` archive. Your ROM file is only read.
 
+- **Graphical picker:** start `snesemu` with no arguments (from your desktop menu, Finder/Dock on
+  macOS, or the app icon on Android/iOS) to open the system file picker.
+- **Command line:**
+
+```sh
+snesemu path/to/game.sfc [options]
 ```
+
+On Linux, make a downloaded AppImage executable first:
+
+```sh
 chmod +x snesemu-*.AppImage
-./snesemu-*.AppImage game.zip
+./snesemu-*.AppImage path/to/game.zip
 ```
 
-Starting the app with no arguments opens the system's file picker to choose a game.
+Common command-line options (shared across `forge-app` emulators):
 
-A game is a `.sfc` or `.smc` file, or a `.zip` file with one in it. It is only read. `snesemu --help` lists the
-options, the keys and the gamepad's buttons. `F1`, `Escape` or a gamepad's guide button opens the menu, which has
-the controls, the settings and the savestates.
+| Option | Effect |
+|---|---|
+| `--data-dir DIR` | Override the data folder (saves, savestates, screenshots, settings) |
+| `--fullscreen` | Start in fullscreen and save the setting |
+| `--volume N` | Set output volume (`0` to `100`) for this run |
+| `--state N\|FILE` | Start directly from savestate slot `0`..`9` or a `.state` file |
+| `--log LEVEL` | Log verbosity: `off`, `error`, `warn`, `info` (default), `debug`, `trace` |
+| `--frames N` | Exit after `N` frames (for automated runs) |
+| `--screenshot-at N` | Save a screenshot at frame `N` |
+| `--screenshot-dir DIR` | Directory for screenshots (default: `screenshots/` in the data folder) |
+| `--control[=PATH]` | Open a local Unix control socket alongside the window |
+| `--core` | Run headless-menu mode driven by JSON over stdin/stdout for a front end |
+| `--install-desktop` | Install the Linux desktop entry and icon in `~/.local/share` |
+| `--install-libretro DIR` | Copy the companion libretro core library and `.info` file into `DIR` |
+| `--version`, `--help` | Print build version/commit or command-line help |
 
-A game's own saves, the savestates, the screenshots, `settings.txt` and `controls.txt` are in
-`~/.local/share/snesemu` on Linux and `~/Library/Application Support/snesemu` on macOS. Use `--data-dir` for another folder.
+## Controls
 
-## In a libretro front end
+Two standard SNES controllers are supported in the core, playable with USB/Bluetooth gamepads
+(through `gilrs`) or the keyboard (port 1). Every binding can be customized from the menu's
+**Controls** page and is saved to `controls.txt`.
 
-snesemu is also a libretro core, for RetroArch and other libretro front ends. It is the library beside the program
-(`libsnesemu_libretro.so` on Linux), and this puts it, with its `.info`, in the front end's folder of cores:
+### Emulator hotkeys
 
-```
+| Key / Input | Action |
+|---|---|
+| `F1`, `Escape`, or gamepad Guide button | Open or close the menu (pauses the game) |
+| `F2` / `F4` | Save / load state in the current slot |
+| `F6` / `F7` | Previous / next savestate slot (`0` to `9`) |
+| `Tab` (hold) | Fast forward |
+| `F11`, `Alt+Enter`, or double-click | Toggle fullscreen |
+| `F12` | Save a JPEG screenshot |
+
+### Default SNES controller mapping
+
+Buttons are mapped by physical position to match the SNES controller layout:
+
+| Gamepad (by position) | Keyboard | SNES controller |
+|---|---|---|
+| South / East / West / North | `Z` / `X` / `C` / `V` | B / A / Y / X |
+| Left / Right shoulder | `1` / `2` | L / R |
+| Start / Select | `Enter` / `Backspace` | Start / Select |
+| D-pad or left stick | Arrow keys or `W A S D` | D-pad |
+
+## Settings
+
+The menu provides shared `forge-app` settings (Fullscreen, Aspect, VSync, Show FPS, Volume) plus
+the SNES-specific settings below (defined in `apps/snesemu/src/lib.rs`). All optional extras
+default to off (`0`) so stock hardware behavior is the default.
+
+| Setting | Values (default first) | Applies |
+|---|---|---|
+| Region | `Auto`, `NTSC`, `PAL` | On reset |
+| Square dots | `1:1`, `8:7` | Immediately |
+| Overscan | `Off`, `8 px`, `12 px`, `16 px` | Immediately |
+| Video filter | `Off`, `Color Bleed (Dither Blend)`, `Composite`, `S-Video`, `RGB` | Immediately |
+| Hi-res blending | `Off`, `Merge`, `Blur` | Immediately |
+| HD Mode 7 | `Off (1x)`, `2x`, `4x` | Immediately |
+| Widescreen (16:9) | `Off`, `On` | Immediately |
+| MSU-1 | `Off`, `On` | Immediately |
+| Audio interpolation | `Gaussian (Hardware)`, `Linear`, `Cubic`, `None` | Immediately |
+| CPU overclock | `Off (Stock)`, `Low`, `Medium`, `High`, `Very High` | Immediately |
+| Super FX speed | `100% (Stock)`, `125%`, `150%`, `200%`, `300%`, `400%` | Immediately |
+| No sprite limit | `Off`, `On` | Immediately |
+| Turbo rate | `Off`, `Slow`, `Medium`, `Fast` | Immediately |
+| Port 1 | `Standard Pad`, `Multitap`, `SNES Mouse`, `Super Scope` (on Controls page) | Immediately |
+| Port 2 | `Standard Pad`, `Multitap`, `SNES Mouse`, `Super Scope` (on Controls page) | Immediately |
+| RAM power-on | `All 0s`, `All 1s`, `Random` | On reset |
+
+Notes on settings:
+
+- **CPU overclock** inserts extra VBlank scanlines while scaling the SPC700 clock ratio so music
+  pitch, tempo, and 32 kHz audio sample rate stay at 100% real time.
+- **MSU-1** looks for companion `.msu` data and `-N.pcm` audio tracks alongside the ROM file.
+- **Port 1 / Port 2** expose peripheral choices on the Controls page (and report mouse capture for
+  SNES Mouse / Super Scope), while `snesemu-core` currently drives two standard controllers.
+
+## Data directory and savestates
+
+Default location: `$XDG_DATA_HOME/snesemu` (or `~/.local/share/snesemu`) on Linux,
+`~/Library/Application Support/snesemu` on macOS, standard app data storage on Windows, and
+app-private storage on Android and iOS. Use `--data-dir DIR` to override.
+
+| Path | Contents |
+|---|---|
+| `settings.txt`, `controls.txt` | Saved menu settings and controller bindings (`name = value`) |
+| `saves/<game id>.sav` | Cartridge battery-backed SRAM (plus S-RTC / RTC-4513 clock bytes where present) |
+| `states/<game id>/` | Ten savestate slots (`slotN.state`, `slotN.bmp`) |
+| `screenshots/` | Screenshots captured with `F12` |
+
+See [Savestates](savestates.md) for the section format and compatibility rules.
+
+## Platform notes
+
+- **Linux (x86-64 and arm64, glibc and musl):** Published as standalone `.AppImage` and `.tar.gz`
+  packages, plus standalone libretro/core zips and lab tarballs. Wayland, X11, and Vulkan/GL are
+  loaded from the host at run time.
+- **macOS (universal arm64 + x86-64, macOS 12+):** Unpack `snesemu.app` from
+  `snesemu-universal-macos.zip`. Pre-releases are ad-hoc signed; allow once in System Settings >
+  Privacy & Security or remove the quarantine attribute with
+  `xattr -dr com.apple.quarantine /Applications/snesemu.app`.
+- **iOS (arm64):** Published as an unsigned/ad-hoc `.ipa` for sideloading (AltStore, SideStore,
+  Sideloadly, TrollStore, Feather), plus `snesemu_core.framework` for multi-system front ends.
+- **Windows (x86-64):** Portable `.zip` containing `snesemu.exe` (static MSVC CRT) and the
+  companion `snesemu_libretro.dll`.
+- **Android (arm64):** Install the signed `.apk`. Games are selected via Android's document picker.
+- **WebAssembly (`wasm32`):** Zero-import browser Wasm module (`snesemu.wasm`, `snesemu.json`,
+  `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) published in `snesemu-wasm32.zip`.
+
+## Libretro and `forge-c` front ends
+
+`apps/snesemu-libretro` builds a single dynamic library that exports both the libretro API
+(`retro_*`) and the emuforge C v0.2 ABI (`emuforge_*`) with embedded controller SVG/layout assets
+and game identification.
+
+To install the companion libretro library and `.info` file from a desktop package into RetroArch:
+
+```sh
 snesemu --install-libretro ~/.config/retroarch/cores
 ```
 
-There, the front end has the window, sound, gamepads and menu. **The core is the app's,** with the same chips in
-cartridges, also the DSP-1 to DSP-4 and the ST010 ([License](#license)). Its setting, the region, is a core option,
-and is used at the next reset. The RetroPad is the standard pad, by position, and has the same buttons as the
-console's own pad: B at the bottom, A on the right, Y on the left, X at the top, and L and R. Ports 1 and 2 have a
-pad. A game's own saves are in the front end's save folder, in `snesemu/saves`, as the app keeps them in its own
-folder. Savestates are the front end's. The clock of a cartridge that has one starts from the computer's time, as in
-the app.
+Standalone libretro archives are also published on the
+[releases page](https://github.com/emuforge/snesemu/releases) for Linux (x86-64 and arm64, glibc
+and musl), macOS (universal), Windows (x86-64), and Android (arm64), alongside the iOS
+`snesemu_core.framework` (`forge-c`) archive.
 
-The menu overlay, `settings.txt` and `controls.txt` are the app's, and are not used there.
+In libretro mode, the front end owns the window, audio output, gamepads, savestates, and menu;
+snesemu's menu settings are exposed as core options. Battery saves are stored in the front end's
+save directory under `snesemu/saves`, and cartridge clocks initialize from host local time.
 
 ## License
 
-snesemu's own code is MPL-2.0. The app, its libretro core and the lab also have
-[snes-nec-gpl](https://github.com/emuforge/snes-nec-gpl), which is GPL-3.0-or-later, so **each of them is
-GPL-3.0-or-later as a whole** ([README](../README.md#license)).
+snesemu's own code is licensed under MPL-2.0. The standalone app, libretro/`forge-c` library,
+WebAssembly core, and lab include [snes-nec-gpl](https://github.com/emuforge/snes-nec-gpl)
+(GPL-3.0-or-later) for the NEC DSP-1 through DSP-4 and ST010 coprocessors, so **each published
+package is GPL-3.0-or-later as a whole** ([Attribution](../ATTRIBUTION.md)).

@@ -15,8 +15,11 @@ how it is tested with
 [cores and front ends](https://github.com/emuforge/harness/blob/main/guides/frontends.md)
 work together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 
-- `docs/status.md` says what works, `docs/features.md` which features there are,
-  and `ROADMAP.md` what comes next. Keep them true.
+- Keep `docs/` (including `docs/overview.md`, `docs/using.md`, `docs/status.md`, `docs/features.md`,
+  `docs/development.md`, `docs/releasing.md`, `docs/releases.md`, `docs/architecture.md`,
+  `docs/savestates.md`, `docs/performance.md`, `docs/hw/*.md`) and `ROADMAP.md` in sync with code
+  changes in the same piece of work. Always update `docs/releases.md` on `main` before cutting a
+  version tag.
 - **snesemu is written from scratch,** from public documentation and tests, and is MPL-2.0. **No
   emulator's source is read for it,** whatever its license is. `ATTRIBUTION.md` names what it rests on.
   Only an owner can decide to port a part. Code under the GPL or LGPL never can be.
