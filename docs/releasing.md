@@ -45,7 +45,7 @@ followed by the CI report. Published files (shown with `<prefix>` = `snesemu-<co
 Each artifact carries a GitHub build provenance attestation:
 
 ```sh
-gh attestation verify <file> --repo emuforge/snesemu
+gh attestation verify <file> --repo emuforge/snesemu --signer-repo emuforge/forge
 ```
 
 `snesemu --version` prints the version or commit the binary was built from.
