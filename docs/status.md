@@ -41,7 +41,7 @@ output has not been listened to or compared directly against real console captur
 
 | Target / Tool | Status |
 |---|---|
-| Standalone app (`apps/snesemu`) | Runs on Linux (x86-64/arm64, glibc and musl), macOS (universal), iOS (arm64), Windows (x86-64), and Android (arm64) via `forge-app`. Supports menu overlay, settings, controls, ten savestate slots with thumbnails, fast forward, battery saves, RTC sync, `--core`, `--control`, and default-built extras (MSU-1, HD Mode 7/widescreen, NTSC/hi-res filters, overscan, scanline overclock, Super FX speed, no sprite limit, audio interpolation, autofire). |
+| Standalone app (`apps/snesemu`) | Runs on Linux (x86-64/arm64, glibc and musl), macOS (universal), iOS (arm64), Windows (x86-64), and Android (arm64) via `forge-app`. Supports `forge-app`'s shared 16-language mini-frontend pause menu, settings, controls, ten savestate slots with thumbnails, fast forward, battery saves, RTC sync, `--core`, `--control`, and default-built extras (MSU-1, HD Mode 7/widescreen, NTSC/hi-res filters, overscan, scanline overclock, Super FX speed, no sprite limit, audio interpolation, autofire). |
 | Libretro + `forge-c` core (`apps/snesemu-libretro`) | Dual-exports libretro (`retro_*`) and `forge-c` v0.2 (`emuforge_*`) with embedded controller assets and game identification; published for Linux, macOS, Windows, Android, and iOS (`snesemu_core.framework`). |
 | WebAssembly core (`apps/snesemu-wasm`) | Zero-import browser Wasm build with native `.sfc`/`.smc`/`.zip` loading. |
 | Developer tool (`apps/snesemu-dev`) | Headless `run`, `verify`, `reload`, and `shot` commands with `--exact` reference comparison. |

@@ -117,8 +117,21 @@ app-private storage on Android and iOS. Use `--data-dir DIR` to override.
 
 See [Savestates](savestates.md) for the section format and compatibility rules.
 
-## Platform notes
+## Platform notes and the emuforge ecosystem
 
+- **Standalone app (`forge-app`):** Ships `forge-app`'s shared mini-frontend in-game pause menu
+  (`F1` / `Escape`), automatically matching the OS locale across 16 languages, with DPI-aware
+  landscape and portrait layouts, savestate slot cards with thumbnails, and full mouse, keyboard,
+  gamepad, and touch navigation.
+- **[emuforge frontend](https://emuforge.org/frontend/):** Multi-system app for Linux, macOS,
+  Windows, Android, and iOS that downloads SHA-256-verified `forge-c` cores on demand and shares
+  battery saves and savestates with standalone builds.
+- **[emuserver](https://emuforge.org/server/):** Self-hosted personal game library server with
+  in-browser play, server streaming, cross-device save and savestate sync, and pairing with the
+  emuforge app.
+- **[wasmemu](https://emuforge.org/web/):** Embeddable WebAssembly player (`<emuforge-player>`
+  and `wasmemu-pack`) serving snesemu's `stable` and `nightly` cores at `wasmemu.emuforge.org` on
+  `forge`'s shared `emuforge-worker.mjs` runtime and `wasmemu-ui.wasm` overlay.
 - **Linux (x86-64 and arm64, glibc and musl):** Published as standalone `.AppImage` and `.tar.gz`
   packages, plus standalone libretro/core zips and lab tarballs. Wayland, X11, and Vulkan/GL are
   loaded from the host at run time.
@@ -132,7 +145,8 @@ See [Savestates](savestates.md) for the section format and compatibility rules.
   companion `snesemu_libretro.dll`.
 - **Android (arm64):** Install the signed `.apk`. Games are selected via Android's document picker.
 - **WebAssembly (`wasm32`):** Zero-import browser Wasm module (`snesemu.wasm`, `snesemu.json`,
-  `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) published in `snesemu-wasm32.zip`.
+  `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) published in `snesemu-wasm32.zip` and served via
+  `wasmemu.emuforge.org`.
 
 ## Libretro and `forge-c` front ends
 

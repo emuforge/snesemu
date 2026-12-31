@@ -9,6 +9,9 @@ one small part that is ported and credited (`ATTRIBUTION.md`). It is new, and
 
 - **Documentation:** <https://emuforge.org/emulators/snesemu/docs/>
 - **What games do on it:** <https://emuforge.org/emulators/snesemu/compatibility/>
+- **All-in-one app:** [emuforge](https://emuforge.org/frontend/) runs snesemu and every other emuforge core on Linux, macOS, Windows, Android, and iOS.
+- **Self-hosted library:** [emuserver](https://emuforge.org/server/) serves your games in any browser, streams from your server, and syncs saves with the emuforge app.
+- **In the browser:** [wasmemu](https://emuforge.org/web/) embeds WebAssembly emuforge cores on websites and web apps via hosted `stable` and `nightly` channels at `wasmemu.emuforge.org`.
 - **To help,** with an agent or without, start from the
   [harness](https://github.com/emuforge/harness).
 

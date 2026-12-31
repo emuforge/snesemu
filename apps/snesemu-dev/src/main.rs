@@ -168,6 +168,10 @@ fn reload(play: &Play, new: &New<'_>) -> Result<usize, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help" | "help")) {
+        print!("{USAGE}");
+        return Ok(());
+    }
     let get = |name: &str| {
         let at = args.iter().position(|arg| arg == name)?;
         args.get(at + 1).map(String::as_str)

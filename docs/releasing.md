@@ -38,7 +38,7 @@ followed by the CI report. Published files (shown with `<prefix>` = `snesemu-<co
 | `<prefix>-x86_64-windows-libretro.zip` | standalone Windows x86-64 libretro + `forge-c` core (`snesemu_libretro.dll`, `.info`, and install script) |
 | `<prefix>-arm64-android.apk` | signed Android app for arm64 devices |
 | `<prefix>-arm64-android-libretro.zip` | Android arm64 libretro + `forge-c` core (`snesemu_libretro_android.so` and `.info`) |
-| `<prefix>-wasm32.zip` | zero-import WebAssembly core (`snesemu.wasm`, `snesemu.json`, `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) |
+| `<prefix>-wasm32.zip` | zero-import WebAssembly core (`snesemu.wasm`, `snesemu.json`, `emuforge-wasm.mjs`, `emuforge-wasm.d.ts`) published to [wasmemu](https://emuforge.org/web/) (`stable` and `nightly` channels at `wasmemu.emuforge.org`) |
 | `SHA256SUMS` | SHA-256 checksums of all release artifacts above |
 | `ci-report.json` | CI job summary and timings (added after publish; not in `SHA256SUMS` and not attested) |
 
@@ -90,8 +90,8 @@ LIBC=musl ../forge/release/check-linux.sh snesemu target/release-linux-musl/dist
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | pull requests, pushes to `main`, version tags (`[0-9].*`, `v[0-9].*`) | calls `emuforge/forge`'s `emulator.yml` (format, clippy, workspace tests, `forge-docs check`, `cargo-deny`) and `emulator-release.yml` (Linux x86-64/arm64 glibc + musl, macOS universal, iOS arm64, Windows x86-64, Android arm64, WebAssembly, and GitHub release publishing) |
-| `report.yml` | completion of `ci.yml` | calls `emuforge/forge`'s `build-report.yml` to attach `ci-report.json`, post a Discord notification, and trigger a hub/site refresh |
+| `ci.yml` | pull requests, pushes to `main`, version tags (`[0-9].*`, `v[0-9].*`) | calls `emuforge/forge`'s `emulator.yml` (format, clippy, workspace tests, binary smoke checks, `forge-docs check`, `cargo-deny`) and `emulator-release.yml` (Linux x86-64/arm64 glibc + musl, macOS universal, iOS arm64, Windows x86-64, Android arm64, WebAssembly, and GitHub release publishing) |
+| `report.yml` | completion of `ci.yml` | calls `emuforge/forge`'s `build-report.yml` to attach `ci-report.json`, post a Discord notification, and trigger refreshes of `hub`, `wasmemu`, and `emuforge.org` |
 
 CI has no game files, SingleStepTests datasets, or GPU attached; tests requiring external game or
 test data pass with a printed skip notice.

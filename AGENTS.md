@@ -18,8 +18,10 @@ work together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 - Keep `docs/` (including `docs/overview.md`, `docs/using.md`, `docs/status.md`, `docs/features.md`,
   `docs/development.md`, `docs/releasing.md`, `docs/releases.md`, `docs/architecture.md`,
   `docs/savestates.md`, `docs/performance.md`, `docs/hw/*.md`) and `ROADMAP.md` in sync with code
-  changes in the same piece of work. Always update `docs/releases.md` on `main` before cutting a
-  version tag.
+  changes in the same piece of work (no HTML, no em dashes, no per-game compatibility counts,
+  verified with `forge-docs check .`). Always update `docs/releases.md` on `main` before cutting a
+  version tag
+  ([documentation](https://github.com/emuforge/harness/blob/main/guides/documentation.md)).
 - **snesemu is written from scratch,** from public documentation and tests, and is MPL-2.0. **No
   emulator's source is read for it,** whatever its license is. `ATTRIBUTION.md` names what it rests on.
   Only an owner can decide to port a part. Code under the GPL or LGPL never can be.
@@ -94,7 +96,11 @@ work together. They all hold here. MUST, SHOULD and MAY are used as in RFC 2119.
 
 - What knows no console and the next emulator needs is made in forge or the
   harness, in the same piece of work, and not here.
-- `tools/check.sh` MUST pass before every push. Say which checks ran, and which
-  did not.
+- Commit each milestone as it is built (scaffold and license, CPU/bus, each
+  hardware subsystem with its `docs/hw/` page, BIOS or firmware replacement,
+  app/lab/packages, playtest fixes, and each optimization pass) once its tests
+  pass. Never squash or bundle the build into a single commit.
+- `tools/check.sh` (format, clippy, tests, bins, licenses, markdown) MUST pass
+  before every push. Say which checks ran, and which did not.
 - Documentation and comments describe what is there, without diaries.
 - No AI attribution lines in commits. No comparison with another project.

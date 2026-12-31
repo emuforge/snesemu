@@ -8,6 +8,24 @@ These pages are built from the `docs/` folder of
 [compatibility database](https://emuforge.org/emulators/snesemu/compatibility/), never in these
 pages.
 
+## Ecosystem
+
+snesemu runs standalone and across the broader [emuforge](https://emuforge.org) ecosystem:
+
+- **Standalone app:** uses `forge-app`'s shared mini-frontend in-game pause menu with 16 languages
+  matching the OS locale automatically, DPI-aware landscape and portrait layouts, savestate slot
+  cards with thumbnails, and mouse, keyboard, gamepad, and touch navigation.
+- **[emuforge frontend](https://emuforge.org/frontend/):** one multi-system app for Linux, macOS,
+  Windows, Android, and iOS that downloads SHA-256-verified `forge-c` cores on demand and shares
+  battery saves and savestates with standalone builds.
+- **[emuserver](https://emuforge.org/server/):** self-hosted personal game library server with
+  in-browser play, server streaming, cross-device save and savestate sync, and pairing with the
+  emuforge app.
+- **[wasmemu](https://emuforge.org/web/):** embeddable WebAssembly player (`<emuforge-player>`
+  and `wasmemu-pack`) serving snesemu's `stable` and `nightly` browser cores at
+  `wasmemu.emuforge.org` using `forge`'s shared `emuforge-worker.mjs` runtime and `wasmemu-ui.wasm`
+  overlay.
+
 ## Using and building
 
 - **[Using snesemu](using.md)**: running games, controls, menu settings, extras, data directory,
