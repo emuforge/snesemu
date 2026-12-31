@@ -3,6 +3,30 @@
 Versioned release notes for snesemu. Live per-game test results are maintained separately in the
 [compatibility database](https://emuforge.org/emulators/snesemu/compatibility/).
 
+## 0.1.2
+
+Shared `forge` platform upgrades across standalone, mobile, and WebAssembly builds, binary smoke
+checks, and ecosystem documentation updates.
+
+### Platform and ecosystem (`forge` `33bd5a5`)
+
+- **Shared mini-frontend pause menu:** Standalone builds use `forge-app`'s shared in-game pause
+  menu with 16 languages matching the OS locale automatically, DPI-aware landscape and portrait
+  layouts, savestate slot cards with thumbnails, and mouse, keyboard, gamepad, and touch
+  navigation.
+- **Cross-platform savestates (`forge-state` / `EMUFORG`):** Updated shared savestate packaging for
+  interoperability across standalone builds, the [emuforge frontend](https://emuforge.org/frontend/),
+  [emuserver](https://emuforge.org/server/), and [wasmemu](https://emuforge.org/web/).
+- **Android ADPF performance hints:** Reports frame timing to Android's Performance Hint Manager
+  for steadier frame pacing on mobile devices.
+- **WebAssembly and `wasmemu`:** Uses `forge`'s shared `emuforge-worker.mjs` runtime with a 180 ms
+  audio latency cap and `wasmemu-ui.wasm` overlay, with automatic `stable` and `nightly` channel
+  publishing to `wasmemu.emuforge.org`.
+- **Verification and documentation:** Added binary smoke checks (`bins`) to `tools/check.sh`,
+  fixed `snesemu-dev --help` / `-h` / `help` to print usage to stdout and exit 0, and updated
+  repository documentation for the full emuforge ecosystem (`emuforge` frontend, `emuserver`, and
+  `wasmemu`).
+
 ## 0.1.1
 
 The same emulation as 0.1.0, with the newer shared app and core interface from `forge`.
